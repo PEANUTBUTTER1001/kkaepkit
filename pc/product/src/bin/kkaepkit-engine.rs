@@ -113,6 +113,18 @@ fn tray() -> Result<()> {
     }
 }
 fn start() -> Result<()> {
+    // Keep the MTA alive between streams. WinRT caches agile capture factories.
+    use windows::Win32::System::WinRT::*;
+    unsafe {
+        RoInitialize(RO_INIT_MULTITHREADED)?;
+    }
+    let result = run_engine();
+    unsafe {
+        RoUninitialize();
+    }
+    result
+}
+fn run_engine() -> Result<()> {
     std::fs::create_dir_all(root())?;
     let pipe = platform::server()?;
     let ip = address()?;

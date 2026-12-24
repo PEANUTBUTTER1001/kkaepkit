@@ -60,7 +60,7 @@ private class Peer(val pin: String?) : X509TrustManager {
     }
 }
 
-private class Channel(socket: SSLSocket) {
+internal class Channel(socket: SSLSocket) {
     private val input = DataInputStream(socket.inputStream)
     private val output = DataOutputStream(socket.outputStream)
     fun send(op: String, vararg values: Pair<String,Any>) {
@@ -88,13 +88,19 @@ private class Channel(socket: SSLSocket) {
     }
 }
 
-data class Screen(val stage: String, val code: String = "", val mask: Int = 0, val message: String = "")
+data class Screen(val stage: String, val code: String = "", val mask: Int = 0, val message: String = "", val video: String = "", val epoch:Long = 0, val overlay:Boolean=false)
 
 class Link(private val context: Context, private val show: (Screen)->Unit) {
     @Volatile private var transport: Socket? = null
     @Volatile private var cancelled = false
     @Volatile var confirmed = false
+    @Volatile private var endpoint: Endpoint? = null
+    // Refresh the offset on control round trips to bound clock drift during long streams.
+    @Volatile internal var clockOffset:Long?=null
+    @Volatile internal var report: Pair<Long,LongArray>? = null
+    internal fun endpoint(epoch:Long) = endpoint?.takeIf { it.epoch==epoch && !cancelled }
     fun stop() {
+        endpoint=null
         cancelled = true
         runCatching { transport?.close() }
     }
@@ -173,6 +179,7 @@ class Link(private val context: Context, private val show: (Screen)->Unit) {
                         response=channel.read()
                     } else check(known)
                     val session=response.getString("session")
+                    val probes=java.util.ArrayDeque<Pair<Long,Long>>()
                     while (!cancelled) {
                         check(response.getString("op")=="snapshot" && response.getInt("v")==1 &&
                             response.getString("session")==session)
@@ -180,10 +187,24 @@ class Link(private val context: Context, private val show: (Screen)->Unit) {
                         require(mask in 0..3)
                         if (!online && pin==null) save(pins.put(address,pc.hex()))
                         online=true
-                        show(Screen("online",mask=mask))
+                        val video=response.optJSONObject("video")
+                        val state=if(mask and 1==0) "denied" else video?.optString("status") ?: "empty"
+                        val epoch=video?.optLong("epoch") ?: 0L
+                        endpoint=if(state=="ready") Endpoint(network,ip,address,session,epoch,pc.hex()) else null
+                        show(Screen("online",mask=mask,video=state,epoch=epoch,overlay=video?.optBoolean("overlay")==true))
                         Thread.sleep(1000)
-                        channel.send("ping","session" to session)
+                        val stats=report?.takeIf { it.first==epoch && state=="ready" }
+                        val sent=System.nanoTime()/1000
+                        channel.send("ping","session" to session,"epoch" to epoch,
+                            "report" to org.json.JSONArray(stats?.second?.toList() ?: emptyList<Long>()))
                         response=channel.read()
+                        val end=System.nanoTime()/1000
+                        val pcTime=response.optLong("clock")
+                        if(pcTime>0 && end-sent in 1..100_000L){
+                            probes.addLast((end-sent) to ((sent+end)/2-pcTime))
+                            if(probes.size>20)probes.removeFirst()
+                            if(probes.size>=5)clockOffset=probes.minByOrNull { it.first }?.second
+                        }
                     }
                 }
             }
@@ -199,6 +220,22 @@ class Link(private val context: Context, private val show: (Screen)->Unit) {
                 }
                 show(Screen("error",message=msg))
             }
-        } finally { transport=null }
+        } finally { endpoint=null; transport=null }
+    }
+}
+
+internal class Endpoint(val network:android.net.Network,val ip:InetAddress,val address:String,
+    val session:String,val epoch:Long,private val pin:String) {
+    fun open(raw:Socket):SSLSocket {
+        raw.connect(InetSocketAddress(ip,8421),3000)
+        raw.tcpNoDelay=true
+        raw.soTimeout=3000
+        val tls=SSLContext.getInstance("TLSv1.3")
+        tls.init(arrayOf(Identity()),arrayOf(Peer(pin)),SecureRandom())
+        val socket=tls.socketFactory.createSocket(raw,address,8421,true) as SSLSocket
+        socket.enabledProtocols=arrayOf("TLSv1.3")
+        socket.soTimeout=3000
+        socket.startHandshake()
+        return socket
     }
 }

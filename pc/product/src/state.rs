@@ -52,6 +52,7 @@ pub struct Pending {
     pub approved: Option<u8>,
 }
 pub struct State {
+    pub video: video::Video,
     registry: Registry,
     pub pending: Option<Pending>,
     until: Option<Instant>,
@@ -83,6 +84,7 @@ impl State {
         };
         Ok(Self {
             registry,
+            video: Default::default(),
             pending: None,
             until: None,
             blocked: None,
@@ -155,6 +157,8 @@ impl State {
         }
         let key = v["id"].as_str().unwrap_or_default();
         let mask = v["mask"].as_u64().filter(|&x| x <= 3).map(|x| x as u8);
+        self.video
+            .command(v["op"].as_str().unwrap_or_default(), key);
         match v["op"].as_str() {
             Some("open") if !self.cooldown() && self.pending.is_none() => {
                 self.until = Some(Instant::now() + Duration::from_secs(600));
@@ -189,8 +193,13 @@ impl State {
                 };
                 if self.update(key, value).is_err() {
                     self.error = "등록 정보를 저장하지 못했어요.".into();
-                } else if op == "revoke" && self.online.as_ref().is_some_and(|(fp, _)| fp == key) {
-                    if let Some((_, s)) = self.online.take() {
+                } else if self.online.as_ref().is_some_and(|(fp, _)| fp == key) {
+                    if op == "revoke" || mask.unwrap_or(0) & 1 == 0 {
+                        self.video.stop();
+                    }
+                    if op == "revoke"
+                        && let Some((_, s)) = self.online.take()
+                    {
                         let _ = s.shutdown(Shutdown::Both);
                     }
                 }
@@ -202,7 +211,7 @@ impl State {
             .pending
             .as_ref()
             .map(|p| json!({"id":p.id,"code":p.code,"name":p.name,"confirmed":p.confirmed}));
-        json!({"v":1,"address":self.address,"open":self.open(),"blocked":self.cooldown(),"devices":devices,"pending":pending,"error":self.error})
+        json!({"video":self.video.local(),"v":1,"address":self.address,"open":self.open(),"blocked":self.cooldown(),"devices":devices,"pending":pending,"error":self.error})
     }
 }
 
@@ -212,6 +221,7 @@ mod tests {
     fn empty() -> State {
         State {
             registry: Registry::default(),
+            video: Default::default(),
             pending: None,
             until: None,
             blocked: None,
@@ -220,6 +230,31 @@ mod tests {
             address: String::new(),
             error: String::new(),
         }
+    }
+    #[test]
+    fn video_session_is_bound_to_live_control_and_permission() {
+        let mut s = empty();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let socket = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        s.online = Some(("phone".into(), socket));
+        s.video.session = "session".into();
+        assert!(!video::permitted(&s, "phone", "session", 0));
+        s.registry.devices.insert(
+            "phone".into(),
+            Device {
+                name: "Q51".into(),
+                mask: 2,
+            },
+        );
+        assert!(!video::permitted(&s, "phone", "session", 0));
+        s.registry.devices.get_mut("phone").unwrap().mask = 1;
+        assert!(video::permitted(&s, "phone", "session", 0));
+        assert!(!video::permitted(&s, "phone", "old", 0));
+        assert!(!video::permitted(&s, "other", "session", 0));
+        s.video.stop();
+        assert!(!video::permitted(&s, "phone", "session", 0));
+        s.online = None;
+        assert!(!video::permitted(&s, "phone", "session", 1));
     }
     #[test]
     fn all_masks() {

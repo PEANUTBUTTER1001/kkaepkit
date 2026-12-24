@@ -27,6 +27,9 @@ class MainActivity: ComponentActivity() {
     private var link: Link? = null
     private var screen by mutableStateOf(Screen("address"))
     private var address by mutableStateOf("")
+    private var inForeground by mutableStateOf(false)
+    override fun onStart(){super.onStart();inForeground=true}
+    override fun onStop(){inForeground=false;super.onStop()}
     private fun cancel() {
         val active = link
         link = null
@@ -55,6 +58,9 @@ class MainActivity: ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+
+        // Keep a stale remote frame out of the Android task switcher.
+        if (android.os.Build.VERSION.SDK_INT >= 33) setRecentsScreenshotEnabled(false)
         setContent {
             val dark=isSystemInDarkTheme()
             val bg=if(dark) Color(0xff151c20) else Color(0xfffbfcfd)
@@ -100,6 +106,16 @@ class MainActivity: ComponentActivity() {
                         }
                     }
                     "online" -> {
+                        if (inForeground && current.video=="ready") {
+                            link?.let { active -> key(active,current.epoch) { VideoPanel(active,current.epoch,current.overlay) } }
+                        } else label(when(current.video){
+                            "denied" -> "화면 보기 권한이 없어요."
+                            "min" -> "창이 최소화됐어요"
+                            "closed" -> "창이 닫혔어요"
+                            "locked","hidden" -> "화면을 가렸어요."
+                            "unsupported" -> "PC에서 화면 압축을 시작하지 못했어요."
+                            else -> "PC의 화면 조각에서 창 고르기를 눌러 주세요."
+                        },16f,secondary)
                         title("연결됨")
                         label(address,18f)
                         for((i,name) in listOf("화면 보기","조작").withIndex()) {
