@@ -1,0 +1,9 @@
+/pc/target/
+/android/.gradle/
+/android/.kotlin/
+/android/build/
+/android/local.properties
+/android/.idea/
+/r0-data/
+*.keystore
+*.jks
