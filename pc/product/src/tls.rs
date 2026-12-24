@@ -193,7 +193,12 @@ fn pair(
         write(c, &json!({"op":"waiting"}))?;
     }
 }
-fn session(c: &mut Channel, s: &Shared, pc: &[u8; 32]) -> Result<()> {
+fn session(
+    c: &mut Channel,
+    s: &Shared,
+    pc: &[u8; 32],
+    control: &std::sync::Mutex<()>,
+) -> Result<()> {
     while c.conn.is_handshaking() {
         c.conn.complete_io(&mut c.sock)?;
     }
@@ -205,6 +210,21 @@ fn session(c: &mut Channel, s: &Shared, pc: &[u8; 32]) -> Result<()> {
     let phone = hash(&[leaf.as_ref()]);
     let fp = hex(&phone);
     let hello = expect(c, "hello")?;
+    if hello["v"] == VERSION && hello["channel"] == "video" {
+        let sock = c.sock.stream.try_clone()?;
+        return video::stream(c, &sock, s, &fp, &hello);
+    }
+    let _single = control.try_lock().map_err(|_| "busy")?;
+    struct Cleanup<'a>(&'a Shared);
+    impl Drop for Cleanup<'_> {
+        fn drop(&mut self) {
+            let mut st = self.0.lock().unwrap();
+            st.online = None;
+            st.video.session.clear();
+            st.video.stop();
+        }
+    }
+    let _cleanup = Cleanup(s);
     if hello["v"] != VERSION || hello["channel"] != "control" {
         write(c, &json!({"op":"version","v":VERSION}))?;
         return Err("version".into());
@@ -233,17 +253,18 @@ fn session(c: &mut Channel, s: &Shared, pc: &[u8; 32]) -> Result<()> {
     let mut previous = Instant::now();
     let mut first = true;
     loop {
-        let mask = {
+        let (mask, video) = {
             let mut state = s.lock().unwrap();
             let mask = state.device(&fp).ok_or("revoked")?.mask;
             if first {
+                state.video.session = session.clone();
                 state.online = Some((fp.clone(), c.sock.stream.try_clone()?));
             }
-            mask
+            (mask, state.video.remote(mask))
         };
         write(
             c,
-            &json!({"op":"snapshot","v":VERSION,"session":session,"mask":mask}),
+            &json!({"op":"snapshot","v":VERSION,"session":session,"mask":mask,"video":video,"clock":capture::now()}),
         )?;
         first = false;
         let ping = message(c)?;
@@ -260,11 +281,13 @@ fn session(c: &mut Channel, s: &Shared, pc: &[u8; 32]) -> Result<()> {
             write(c, &json!({"op":"result","status":reason}))?;
             return Err("not a heartbeat".into());
         }
+        s.lock().unwrap().video.report(&ping);
         previous = Instant::now();
     }
 }
 pub fn listen(listener: TcpListener, state: Shared, config: Arc<ServerConfig>, pc: [u8; 32]) {
     // One active phone for R1. A second connection may never displace it.
+    let control = Arc::new(std::sync::Mutex::new(()));
     for sock in listener.incoming().flatten() {
         let Ok(addr) = sock.peer_addr() else { continue };
         if !matches!(addr.ip(),std::net::IpAddr::V4(ip) if ip.is_private()||ip.is_loopback()) {
@@ -285,7 +308,13 @@ pub fn listen(listener: TcpListener, state: Shared, config: Arc<ServerConfig>, p
                 deadline: Instant::now() + Duration::from_secs(3),
             },
         );
-        let _ = session(&mut c, &state, &pc);
-        state.lock().unwrap().online = None;
+        if Arc::strong_count(&control) > 6 {
+            continue;
+        }
+        let state = state.clone();
+        let control = control.clone();
+        std::thread::spawn(move || {
+            let _ = session(&mut c, &state, &pc, &control);
+        });
     }
 }

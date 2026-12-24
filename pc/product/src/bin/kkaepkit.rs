@@ -1,4 +1,5 @@
 #![windows_subsystem = "windows"]
+mod preview;
 use kkaepkit::platform::request;
 use serde_json::{Value, json};
 use slint::{ComponentHandle, ModelRc, SharedString};
@@ -7,6 +8,7 @@ slint::slint! {
     #[edition = "1.19"]
     import { ScrollView, Palette } from "std-widgets.slint";
     export struct Device { id:string, name:string, online:bool, view:bool, input:bool }
+    export struct Choice {id:string,title:string,ready:bool}
     component Action inherits FocusScope {
         in property<string> label;
         in property<bool> primary;
@@ -28,7 +30,7 @@ slint::slint! {
             background: parent.primary ? Palette.foreground : Palette.background;
             opacity: !parent.enabled ? 0.4 : tap.pressed ? 0.65 : 1;
             Text {
-                text: root.label; color: root.danger ? #cf4338 : root.primary ? Palette.background : Palette.foreground;
+                width:parent.width - 12px;overflow:elide;text: root.label; color: root.danger ? #cf4338 : root.primary ? Palette.background : Palette.foreground;
                 horizontal-alignment:center; vertical-alignment:center; font-size:13px; font-weight:600;
             }
             tap := TouchArea { enabled: root.enabled; clicked => {root.focus();root.activate();} }
@@ -77,7 +79,23 @@ slint::slint! {
         in-out property<bool> view;
         in-out property<bool> control;
         in-out property<string> removing;
-        property<bool> network:false;
+        property<int> page:1;
+        property<bool> network:page==2;
+        property<bool> choosing;
+        in property<[Choice]> choices;
+        in property<string> target;
+        in property<string> message;
+        in property<string> gpu;
+        in property<string> stats;
+        in property<string> source-id;
+        out property<bool> show-preview: page==0 && !choosing && !modal && source-id!="";
+        in property<string> delay;
+        in property<string> quality;
+        in property<float> capture-ms;
+        in property<float> encode-ms;
+        in property<float> send-ms;
+        in property<float> display-ms;
+        in-out property<bool> overlay;
         property<bool> modal: root.code!="" || root.removing!="";
         property<bool> dark: Palette.color-scheme == ColorScheme.dark;
         property<color> ink: dark ? #eaf0f3 : #131a1f;
@@ -100,12 +118,13 @@ slint::slint! {
         }
         Rectangle {
             x:0px; y:48px; width:158px; height:parent.height - 77px; background:root.ground;
-            Text {x:16px;y:10px;text:"휴대폰";font-size:12px;color:root.muted;}
-            for label[i] in ["기기와 권한","연결과 화질"]: Action {
-                x:8px;y:32px + i * 33px;width:142px;height:31px;
-                label:label; primary: root.network == (i==1);
+            Text {x:16px;y:10px;text:"만들기";font-size:12px;color:root.muted;}
+            Text {x:16px;y:76px;text:"휴대폰";font-size:12px;color:root.muted;}
+            for label[i] in ["화면 조각","기기와 권한","연결과 화질"]: Action {
+                x:8px;y:32px + i * 33px + (i>0 ? 33px : 0px);width:142px;height:31px;
+                label:label; primary: root.page==i;
                 enabled: !root.modal;
-                activate=>{ root.network = i==1; }
+                activate=>{ if root.choosing{root.command("dismiss","",0);}root.page=i;root.choosing=false; }
             }
             Text {x:20px;y:parent.height - 34px;color:root.muted;font-size:12px;text:"Built with Slint";}
         }
@@ -113,26 +132,82 @@ slint::slint! {
             x:182px;y:68px;width:parent.width - 206px;height:parent.height - 117px;spacing:24px;
             HorizontalLayout {
                 height:36px;
-                Text {text:root.network?"연결과 화질":"기기와 권한";color:root.ink;font-size:21px;font-weight:700;}
-                if !root.network: Action {
+                Text {text:root.page==0?"화면 조각":root.network?"연결과 화질":"기기와 권한";color:root.ink;font-size:21px;font-weight:700;}
+                if root.page==0: Action {
+                    width:114px;label:root.choosing?"취소":"창 고르기";primary:!root.choosing;enabled:!root.modal;
+                    activate=>{root.choosing=!root.choosing;root.command(root.choosing?"windows":"dismiss","",0);}
+                }
+                if root.page==1: Action {
                     width:114px;label:root.opened?"취소":"＋ 휴대폰 추가";primary:!root.opened && root.devices.length==0;
                     enabled: !root.blocked && !root.modal && root.address!="";
                     activate=>{root.command(root.opened?"cancel":"open","",0);}
                 }
             }
-            if root.opened || root.network: Rectangle {
+            if root.page==0 && !root.choosing: VerticalLayout {
+                alignment:start;spacing:16px;
+                if root.target!="": Rectangle {height:220px;background:#0a0e10;border-radius:7px;
+                    Text{text:root.show-preview?"":root.message;color:#eaf0f3;horizontal-alignment:center;vertical-alignment:center;}}
+                Rectangle {height:126px;border-radius:9px;background:root.inset;
+                    Text{x:18px;y:20px;width:parent.width - 36px;overflow:elide;text:root.target==""?"A · 창을 골라 주세요.":"A · "+root.target;color:root.ink;font-size:18px;font-weight:600;}
+                    Text{x:18px;y:62px;color:root.muted;text:root.message;}
+                    if root.target!="": Action {x:parent.width - 128px;y:76px;width:110px;height:34px;label:"조각 지우기";enabled:!root.modal;activate=>{root.command("pick","",0);}}
+                }
+            }
+            if root.page==0 && root.choosing: ScrollView {
+                VerticalLayout {spacing:9px;
+                    if root.choices.length==0:Text{text:"고를 수 있는 창이 없어요.";color:root.muted;}
+                    for item in root.choices:Action {height:42px;label:item.title;enabled:item.ready && !root.modal;
+                        activate=>{root.command("pick",item.id,0);root.choosing=false;}}
+            }}
+            if root.opened && root.page==1: Rectangle {
                 height:104px; border-radius:9px;background:root.inset;
                 Text {x:16px;y:16px;color:root.muted;font-size:13px;text:root.network?"Wi-Fi · TLS 1.3":"같은 Wi-Fi의 휴대폰에서 아래 PC 주소를 입력하세요.";}
                 Text {x:16px;y:44px;color:root.ink;font-size:28px;font-weight:600;text:root.address;}
                 Action {x:parent.width - 128px;y:39px;width:110px;height:38px;label:"주소 복사";enabled:!root.modal && root.address!="";activate=>{root.command("copy",root.address,0);}}
             }
-            if root.network: Text {text:root.online?"연결됨":"연결된 휴대폰이 없어요.";color:root.ink;}
-            if root.devices.length==0 && !root.network: VerticalLayout {
+            if root.network: ScrollView {
+                VerticalLayout {
+                    spacing:12px; alignment:start;
+                    Text { text:"화면이 휴대폰에 보이기까지";font-size:14px;font-weight:700;color:root.ink; }
+                    if root.delay!="": Text {text:root.delay;font-size:28px;font-weight:700;color:root.ink;}
+                    if root.delay!="": HorizontalLayout {
+                        spacing:2px;height:34px;
+                        Rectangle {background:#586670;horizontal-stretch:root.capture-ms;}
+                        Rectangle {background:#d2dade;horizontal-stretch:root.encode-ms;}
+                        Rectangle {background:root.ink;horizontal-stretch:root.send-ms;}
+                        Rectangle {background:#7a8791;horizontal-stretch:root.display-ms;}
+                    }
+                    Text {text:root.stats;color:root.muted;wrap:word-wrap;horizontal-alignment:left;font-size:13px;}
+                    Rectangle {height:1px;background:#cbd3d8;}
+                    HorizontalLayout {
+                        Text {text:"지금 화질";font-weight:600;color:root.ink;}
+                        Text {text:root.quality;color:root.ink;horizontal-alignment:right;}
+                    }
+                    Rectangle {height:1px;background:#cbd3d8;}
+                    HorizontalLayout {
+                        VerticalLayout {
+                            Text {text:"휴대폰 화면 위에 표시";font-weight:600;color:root.ink;}
+                            Text {text:"걸린 시간, 초당 화면 수, 전송량을 함께 보여 줘요";font-size:13px;color:root.muted;}
+                        }
+                        CheckBox {width:44px;text:"";accessible-label:"휴대폰 화면 위에 표시";
+                            checked<=>root.overlay;enabled:!root.modal;
+                            toggled=>{root.command("overlay",self.checked?"on":"off",0);}}
+                    }
+                    Text {text:"연결";font-weight:700;color:root.ink;}
+                    HorizontalLayout {
+                        Text {text:"Wi-Fi · TLS 1.3   "+root.address;color:root.ink;}
+                        Action {label:"주소 복사";width:110px;enabled:!root.modal && root.address!="";activate=>{root.command("copy",root.address,0);}}
+                    }
+                    Text {text:"화면 처리";font-weight:700;color:root.ink;}
+                    Text {text:root.gpu;color:root.muted;wrap:word-wrap;}
+                }
+            }
+            if root.devices.length==0 && root.page==1: VerticalLayout {
                 alignment:start;spacing:12px;padding-top:20px;
                 Text {text:"등록된 휴대폰이 없어요.";horizontal-alignment:left;font-weight:600;color:root.ink;}
                 Text {text:"휴대폰 추가를 눌러 시작하세요.";horizontal-alignment:left;color:root.muted;font-size:13px;}
             }
-            if !root.network && root.devices.length>0: ScrollView {
+            if root.page==1 && root.devices.length>0: ScrollView {
                 VerticalLayout {
                     spacing:14px;
                     for d in root.devices: Rectangle {
@@ -148,7 +223,7 @@ slint::slint! {
                     }
                 }
             }
-            if root.network: Rectangle {vertical-stretch:1;}
+
         }
         Rectangle {
             y:parent.height - 29px; height:29px;background:root.ground;
@@ -185,6 +260,76 @@ fn text(v: &Value) -> SharedString {
     v.as_str().unwrap_or_default().into()
 }
 fn refresh(ui: &Settings, v: &Value) {
+    let video = &v["video"];
+    ui.set_online(
+        v["devices"]
+            .as_array()
+            .is_some_and(|rows| rows.iter().any(|d| d["online"] == true)),
+    );
+    ui.set_target(text(&video["title"]));
+    ui.set_source_id(text(&video["source"]));
+    ui.set_message(
+        match video["status"].as_str() {
+            Some("ready") => "고른 창만 휴대폰에 보여요.",
+            Some("min") => "창이 최소화됐어요",
+            Some("closed") => "창이 닫혔어요",
+            Some("locked" | "hidden") => "화면을 가렸어요.",
+            Some("unsupported") => "화면 압축을 시작하지 못했어요.",
+            _ => "창 고르기를 눌러 시작하세요.",
+        }
+        .into(),
+    );
+    ui.set_overlay(video["overlay"] == true);
+    let choices: Vec<Choice> = video["choices"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|c| Choice {
+            id: text(&c["id"]),
+            title: text(&c["title"]),
+            ready: c["ready"] == true,
+        })
+        .collect();
+    ui.set_choices(ModelRc::new(slint::VecModel::from(choices)));
+    ui.set_gpu(if video["status"] == "unsupported" {
+        "하드웨어 H.264 미지원 또는 시작 실패".into()
+    } else if video["gpu"].as_str().unwrap_or_default().is_empty() {
+        "영상 시작 시 그래픽 카드 지원 여부를 확인해요.".into()
+    } else {
+        format!("{} · H.264 지원", text(&video["gpu"])).into()
+    });
+    if let Some(r) = video["report"].as_array().filter(|r| r.len() == 10) {
+        let ms = |i: usize| r[i].as_u64().unwrap_or_default() as f32 / 1000.;
+        ui.set_capture_ms((ms(0) + ms(1)).max(0.1));
+        ui.set_encode_ms(ms(2).max(0.1));
+        ui.set_send_ms(ms(3).max(0.1));
+        ui.set_display_ms((ms(4) + ms(5)).max(0.1));
+        ui.set_delay(format!("{:.3}초", ms(6) / 1000.).into());
+        ui.set_stats(format!("화면 가져오기 {:.1}ms · 압축 {:.1}ms · 전송 {:.1}ms · 휴대폰 표시 {:.1}ms\n캡처 {:.1} · 합성 {:.1} · 디코딩 {:.1} · 표시 {:.1} ms · p95 {:.1} ms",ms(0)+ms(1),ms(2),ms(3),ms(4)+ms(5),ms(0),ms(1),ms(4),ms(5),ms(7)).into());
+        ui.set_quality(
+            format!(
+                "{}초당 {}장   {:.2} Mbps",
+                video["height"]
+                    .as_u64()
+                    .map(|h| format!("{h}p · "))
+                    .unwrap_or_default(),
+                r[8],
+                ms(9)
+            )
+            .into(),
+        );
+    } else {
+        ui.set_delay("".into());
+        ui.set_stats(
+            if ui.get_online() {
+                "지금은 화면을 보내지 않고 있어요."
+            } else {
+                "휴대폰이 연결되면 보여 줘요."
+            }
+            .into(),
+        );
+        ui.set_quality("—".into());
+    }
     let p = &v["pending"];
     if ui.get_token() != text(&p["id"]) {
         ui.set_view(false);
@@ -213,8 +358,8 @@ fn refresh(ui: &Settings, v: &Value) {
             }
         })
         .collect();
-    let online = rows.iter().any(|d| d.online);
-    ui.set_online(online);
+    let online = ui.get_online();
+
     ui.set_devices(ModelRc::new(slint::VecModel::from(rows)));
     let error = text(&v["error"]);
     ui.set_status(if !error.is_empty() {
@@ -277,5 +422,6 @@ fn main() -> Result<(), slint::PlatformError> {
             }
         }
     });
+    let _preview = preview::start(&ui);
     ui.run()
 }

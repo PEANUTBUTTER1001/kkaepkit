@@ -121,3 +121,8 @@ mod tests {
         assert_ne!(value, code(&a, &b, &n, &n, &c).unwrap());
     }
 }
+
+mod capture;
+mod encoder;
+
+pub mod video;
