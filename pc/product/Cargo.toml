@@ -1,0 +1,24 @@
+[workspace]
+resolver = "3"
+
+[package]
+name = "kkaepkit"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+windows = { version = "=0.101.0", features = [
+ "Win32_Foundation","Win32_Security_Cryptography","Win32_Security_Authorization",
+ "Win32_Storage_FileSystem","Win32_System_Pipes","Win32_System_IO","Win32_System_Threading",
+ "Win32_UI_Shell","Win32_UI_WindowsAndMessaging","Win32_Graphics_Gdi","Win32_System_LibraryLoader"
+] }
+slint = {version="=1.19.1",default-features=false,features=["std","backend-winit","renderer-software","accessibility","compat-1-2"]}
+ring = "0.17"
+rustls = {version="0.23.49",default-features=false,features=["ring","std"]}
+rcgen = {version="0.14",default-features=false,features=["ring"]}
+serde = {version="1",features=["derive"]}
+serde_json = "1"
+
+[profile.release]
+opt-level = "s"
+strip = true

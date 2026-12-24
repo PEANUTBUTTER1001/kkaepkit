@@ -1,4 +1,6 @@
 /pc/target/
+/pc/product/target/
+/android/app/build/
 /android/.gradle/
 /android/.kotlin/
 /android/build/
