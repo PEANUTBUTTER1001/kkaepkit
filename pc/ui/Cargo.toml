@@ -1,0 +1,11 @@
+[package]
+name = "kkaepkit-r0-slint"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+slint = { version = "=1.19.1", default-features = false, features = ["std","backend-winit","renderer-software","accessibility","compat-1-2"] }
+
+[profile.release]
+strip = true
+opt-level = "s"
