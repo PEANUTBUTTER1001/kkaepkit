@@ -6,8 +6,9 @@ use slint::{ComponentHandle, ModelRc, SharedString};
 use std::{process::Command, time::Duration};
 slint::slint! {
     #[edition = "1.19"]
-    import { ScrollView, Palette, LineEdit } from "std-widgets.slint";
+    import { ScrollView, Palette, LineEdit, Slider } from "std-widgets.slint";
     export struct ButtonSpec {col:int,row:int,name:string,shortcut:string,receiver:string,target:string,icon:int,tone:int,pressed:int,disabled:int,w:int,h:int}
+    export struct Preset { id:string, name:string, detail:string }
     export struct Device { id:string, name:string, online:bool, view:bool, input:bool }
     export struct Part {id:string,title:string,source:string,shown:bool,sw:int,sh:int,cx:int,cy:int,cw:int,ch:int}
     export struct Choice {id:string,title:string,ready:bool}
@@ -97,6 +98,20 @@ slint::slint! {
         callback commit-button(bool);
         function close-picker(){root.pick-target=false;root.command("dismiss","",0);}
         property<int> page:1;
+        property<int> origin-page;
+        in property<[Preset]> presets;
+        in property<string> layout-notice;
+        in property<bool> can-undo;
+        in-out property<float> ratio:42;
+        in-out property<bool> adjusting;
+        property<string> preset-name;
+        function open-presets(){
+            root.origin-page=root.page;
+            root.page=4;
+            root.recording=false;
+            root.choosing=false;
+            root.pick-target=false;
+        }
         property<bool> network:page==2;
         property<bool> choosing;
         in property<[Choice]> choices;
@@ -133,6 +148,10 @@ slint::slint! {
             Rectangle {x:28px;y:31px;width:8px;height:3px;background:#a3226b;}
             Rectangle {x:33px;y:26px;width:3px;height:8px;background:#a3226b;}
             Text {x:44px;text:"KkaepKit";font-size:14.5px;font-weight:700;color:root.ink;}
+            if root.page==0 || root.page==3: Action {
+                x:168px;y:7px;width:132px;height:34px;label:"저장한 구성";enabled:!root.modal;
+                activate=>{root.open-presets();}
+            }
             Text {x:parent.width - 290px;width:270px;horizontal-alignment:right;
                 text:root.online?"휴대폰 연결됨":root.devices.length==0?"등록된 휴대폰 없음":"휴대폰 연결 안 됨";
                 color:root.online?root.muted:root.dark?#ff948a:#ae231b;font-size:13px;}
@@ -226,12 +245,48 @@ slint::slint! {
                 }
                 if !root.choosing && root.current.source!="": Text{x:0px;y:296px;color:root.muted;font-size:13px;
                     text:"위치 "+root.crop.cx+", "+root.crop.cy+"    크기 "+root.crop.cw+" × "+root.crop.ch;}
+                if !root.choosing: Rectangle{
+                    x:124px;y:parent.height - 42px;width:parent.width - 124px;height:38px;
+                    Text{x:0px;width:97px;text:"화면 크기 "+round(root.ratio)+"%";font-size:12px;color:root.ink;}
+                    Slider{x:99px;width:parent.width - 99px;minimum:25;maximum:75;step:2;value<=>root.ratio;
+                        enabled:!root.modal;accessible-label:"화면 크기";
+                        changed(v)=>{root.adjusting=true;}
+                        released(v)=>{root.adjusting=false;root.command("ratio","",round(v));}}
+                }
                 Action {x:0px;y:parent.height - 42px;width:114px;height:38px;primary:!root.choosing;enabled:!root.modal;
                     label:root.choosing?"취소":"창 고르기";
                     activate=>{root.choosing=!root.choosing;root.command(root.choosing?"windows":"dismiss","",0);}}
             }
         }
 
+        if root.page==4: Rectangle {
+            x:158px;y:48px;width:parent.width - 158px;height:parent.height - 77px;
+            Text{x:20px;y:18px;text:"저장한 구성";color:root.ink;font-size:21px;font-weight:700;}
+            Action{x:parent.width - 126px;y:14px;width:106px;height:34px;label:"돌아가기";enabled:!root.modal;
+                activate=>{root.page=root.origin-page;}}
+            if root.presets.length==0: Text{x:20px;y:88px;text:"저장한 구성이 없어요.";color:root.muted;}
+            ScrollView{x:20px;y:66px;width:parent.width - 40px;height:parent.height - 188px;
+                content-height:root.presets.length * 76px;
+                for item[i] in root.presets:Rectangle{
+                    x:0px;y:i * 76px;height:68px;width:parent.width - 14px;
+                    background:root.inset;border-radius:9px;
+                    Text{x:14px;y:10px;width:parent.width - 222px;text:item.name;color:root.ink;font-weight:700;overflow:elide;}
+                    Text{x:14px;y:38px;width:parent.width - 222px;text:item.detail;color:root.muted;font-size:12px;overflow:elide;}
+                    Action{x:parent.width - 202px;y:16px;width:106px;height:36px;label:"불러오기";enabled:!root.modal;
+                        activate=>{root.command("preset.load",item.id,0);}}
+                    Action{x:parent.width - 86px;y:16px;min-width:0px;width:74px;height:36px;label:"삭제";danger:true;enabled:!root.modal;
+                        activate=>{root.command("preset.delete",item.id,0);}}
+                }
+            }
+            LineEdit{x:20px;y:parent.height - 110px;width:parent.width - 194px;height:38px;text<=>root.preset-name;
+                placeholder-text:"예: 쇼핑몰 웹";accessible-label:"구성 이름";enabled:!root.modal;}
+            Action{x:parent.width - 162px;y:parent.height - 110px;width:142px;height:38px;label:"지금 구성 저장";
+                primary:true;enabled:!root.modal;activate=>{root.command("preset.save",root.preset-name,0);}}
+            Text{x:20px;y:parent.height - 62px;width:parent.width - 170px;height:54px;wrap:word-wrap;
+                text:root.layout-notice;color:root.muted;font-size:13px;}
+            if root.can-undo: Action{x:parent.width - 140px;y:parent.height - 56px;width:120px;height:36px;
+                label:"되돌리기";enabled:!root.modal;activate=>{root.command("preset.undo","",0);}}
+        }
         if root.page==3: Rectangle {
             x:158px;y:48px;width:parent.width - 158px;height:parent.height - 77px;
             background:root.inset;
@@ -423,7 +478,7 @@ slint::slint! {
         }
         Rectangle {
             y:parent.height - 29px; height:29px;background:root.ground;
-            Text {x:16px;color:root.muted;font-size:12px;text:root.blocked?"등록 시도가 너무 많아요. 1분 후 다시 시도하세요.":root.status;}
+            Text {x:16px;color:root.muted;font-size:12px;text:root.blocked?"등록 시도가 너무 많아요. 1분 후 다시 시도하세요.":root.page!=4 && root.layout-notice!=""?root.layout-notice:root.status;}
         }
         if root.modal: Rectangle {
             background:#070b0d88;
@@ -605,6 +660,37 @@ fn deck_editor(ui: &Settings, tx: std::sync::mpsc::Sender<Value>) {
     });
 }
 fn refresh(ui: &Settings, v: &Value) {
+    let settings = &v["profile"];
+    if !ui.get_adjusting() {
+        ui.set_ratio(settings["ratio"].as_u64().unwrap_or(42) as f32);
+    }
+    ui.set_layout_notice(text(&settings["notice"]));
+    ui.set_can_undo(settings["undo"] == true);
+    let presets: Vec<_> = settings["saved"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|r| {
+            let minutes = r["id"]
+                .as_str()
+                .and_then(|s| s.parse::<u64>().ok())
+                .unwrap_or(0)
+                / 60000;
+            Preset {
+                id: text(&r["id"]),
+                name: text(&r["name"]),
+                detail: format!(
+                    "개발자 · 조각 {}개 · {}% · {:02}:{:02} UTC",
+                    r["count"],
+                    r["ratio"],
+                    minutes / 60 % 24,
+                    minutes % 60
+                )
+                .into(),
+            }
+        })
+        .collect();
+    ui.set_presets(ModelRc::new(slint::VecModel::from(presets)));
     let deck = &v["deck"];
     let rev = deck["revision"].as_i64().unwrap_or_default() as i32;
     ui.set_notice(text(&deck["notice"]));
