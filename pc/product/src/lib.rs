@@ -9,9 +9,11 @@ use std::{
 };
 
 pub mod deck;
+mod job;
 pub mod platform;
 mod profile;
 pub mod state;
+mod task;
 pub mod tls;
 
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;

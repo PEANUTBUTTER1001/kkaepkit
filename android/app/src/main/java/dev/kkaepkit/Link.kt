@@ -90,7 +90,7 @@ internal class Channel(socket: SSLSocket) {
 
 data class Screen(val stage: String, val code: String = "", val mask: Int = 0, val message: String = "", val video: String = "", val epoch:Long = 0, val overlay:Boolean=false, val pieces:Map<String,String> = emptyMap(),
     val buttons:List<Shortcut> = emptyList(), val revision:Long=0, val feedback:String="",
-    val ratio:Int=42, val splitError:Boolean=false)
+    val task:BuildTask?=null,val ratio:Int=42, val splitError:Boolean=false)
 
 internal fun validPcAddress(address:String):Boolean {
     val parts=address.split('.')
@@ -108,6 +108,8 @@ class Link(private val context: Context, private val show: (Screen)->Unit) {
     internal fun endpoint(epoch:Long) = endpoint?.takeIf { it.epoch==epoch && !cancelled }
     private sealed interface Request
     private data class Tap(val revision:Long,val index:Int,val time:Long=System.nanoTime()/1000):Request
+    private data class BuildRequest(val task:BuildTask,val time:Long=System.nanoTime()/1000):Request
+    internal fun build(task:BuildTask)=!cancelled && taps.offer(BuildRequest(task))
     private data class Split(val epoch:Long,val previous:Int,val percent:Int):Request
     private val taps=java.util.concurrent.ArrayBlockingQueue<Request>(8)
     fun resize(epoch:Long,previous:Int,percent:Int)=
@@ -148,6 +150,7 @@ class Link(private val context: Context, private val show: (Screen)->Unit) {
     fun connect(address: String, savedOnly:Boolean=false) {
         var online = false
         var pending=false
+        var building=false
         try {
             val ip = InetAddress.getByAddress(address.split('.').map { it.toInt().toByte() }.toByteArray())
             require(ip is Inet4Address && ip.isSiteLocalAddress)
@@ -246,11 +249,24 @@ class Link(private val context: Context, private val show: (Screen)->Unit) {
                                 android.util.Log.d("KkaepKitTap","status="+result.getString("status")+" us="+delay+" rtt="+(System.nanoTime()/1000-lastTap))
                             }
                         }
-                        show(Screen("online",mask=mask,video=state,epoch=epoch,
+                        val task=response.optJSONObject("task")?.let{
+                            BuildTask(it.getLong("revision"),it.getString("state"),it.getString("name"),it.getBoolean("ready"),
+                                it.getLong("ms"),it.getLong("typical"),if(it.isNull("code"))"" else it.getLong("code").toString())
+                        }
+                        building=task?.state=="run"
+                        show(Screen("online",task=task,mask=mask,video=state,epoch=epoch,
                             buttons=buttons,revision=revision,ratio=ratio,splitError=splitError,feedback=if(System.nanoTime()<until)feedback else "",
                             overlay=video?.optBoolean("overlay")==true,pieces=states))
-                        val request=taps.poll(1000,java.util.concurrent.TimeUnit.MILLISECONDS)
+                        val request=taps.poll(if(building)300L else 1000L,java.util.concurrent.TimeUnit.MILLISECONDS)
                         if(cancelled)break
+                        if(request is BuildRequest && System.nanoTime()/1000-request.time<1000000){
+                            lastTap=request.time
+                            pending=true
+                            channel.send(if(request.task.state=="run")"task.stop" else "task.run",
+                                "session" to session,"seq" to ++seq,"revision" to request.task.version)
+                            response=channel.read()
+                            continue
+                        }
                         if(request is Split){
                             channel.send("ratio","session" to session,"epoch" to request.epoch,
                                 "previous" to request.previous,"ratio" to request.percent)
@@ -287,6 +303,7 @@ class Link(private val context: Context, private val show: (Screen)->Unit) {
         } catch (e: Exception) {
             if (!cancelled) {
                 val msg=when {
+                    building -> "빌드 상태 확인 안 됨 · PC에 다시 연결해 주세요."
                     pending -> "결과 확인 안 됨 · 연결이 끊겼어요."
                     online -> "연결이 끊겼어요. 등록 상태와 PC를 확인해 주세요."
                     generateSequence<Throwable>(e) { it.cause }.any { it is CertificateException } ->

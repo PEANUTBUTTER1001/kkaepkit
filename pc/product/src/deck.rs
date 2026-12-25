@@ -283,7 +283,7 @@ impl Deck {
 #[derive(Default)]
 pub struct History(VecDeque<u64>);
 impl History {
-    fn accept(&mut self, n: u64) -> bool {
+    pub(crate) fn accept(&mut self, n: u64) -> bool {
         if n == 0 || self.0.back().is_some_and(|last| *last >= n) {
             return false;
         }
@@ -294,7 +294,7 @@ impl History {
         true
     }
 }
-fn normal(pid: u32) -> windows::core::Result<bool> {
+pub(crate) fn normal(pid: u32) -> windows::core::Result<bool> {
     unsafe {
         let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid)?;
         let mut token = HANDLE::default();

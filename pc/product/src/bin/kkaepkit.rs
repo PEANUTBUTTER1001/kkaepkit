@@ -1,13 +1,16 @@
 #![windows_subsystem = "windows"]
 mod preview;
+mod project;
 use kkaepkit::{layout::Area, platform::request};
 use serde_json::{Value, json};
 use slint::{ComponentHandle, ModelRc, SharedString};
 use std::{process::Command, time::Duration};
 slint::slint! {
     #[edition = "1.19"]
-    import { ScrollView, Palette, LineEdit, Slider } from "std-widgets.slint";
+    import { ScrollView, ComboBox, Palette, LineEdit, Slider } from "std-widgets.slint";
     export struct ButtonSpec {col:int,row:int,name:string,shortcut:string,receiver:string,target:string,icon:int,tone:int,pressed:int,disabled:int,w:int,h:int}
+    export struct Project {folder:string,names:[string],commands:[string]}
+    export struct RunRow {id:string, tone:int, fraction:float, symbol:int, info:string, tail:string}
     export struct Preset { id:string, name:string, detail:string }
     export struct Device { id:string, name:string, online:bool, view:bool, input:bool }
     export struct Part {id:string,title:string,source:string,shown:bool,sw:int,sh:int,cx:int,cy:int,cw:int,ch:int}
@@ -98,6 +101,56 @@ slint::slint! {
         callback commit-button(bool);
         function close-picker(){root.pick-target=false;root.command("dismiss","",0);}
         property<int> page:1;
+        in property<[RunRow]> runs;
+        in-out property<string> run-id;
+        in-out property<string> task-version;
+        in-out property<string> task-name;
+        in-out property<string> task-dir;
+        in-out property<string> task-cmd;
+        in property<int> task-icon;
+        property<[image]> task-icons:[root.icons[2],root.icons[3],@image-url("src/bin/icons/task-check.svg"),@image-url("src/bin/icons/task-x.svg"),@image-url("src/bin/icons/task-load.svg"),@image-url("src/bin/icons/task-warn.svg")];
+        in property<string> task-title;
+        in property<string> task-description;
+        in property<string> task-notice;
+        in property<bool> task-ready;
+        in property<bool> task-idle;
+        in property<bool> task-running;
+        in property<int> task-tone;
+        in property<float> task-progress;
+        in property<float> typical-line;
+        in property<string> typical-label;
+        in-out property<bool> searching;
+        in-out property<bool> saving;
+        in-out property<string> form-message;
+        in-out property<[string]> project-labels;
+        in-out property<[Project]> project-list;
+        property<int> project-index;
+        property<int> job-index;
+        property<Project> active-project: project-index>=0 && project-index<project-list.length?project-list[project-index]:{folder:"",names:[],commands:[]};
+        property<bool> form-enabled: !root.modal && !root.searching && !root.saving;
+        in property<string> saved-name;
+        in property<string> saved-dir;
+        in property<string> saved-cmd;
+        callback browse();
+        public function select-project(i:int){
+            root.project-index=i;
+            root.job-index=0;
+            root.task-dir=root.active-project.folder;
+            root.task-cmd=root.active-project.commands.length>0?root.active-project.commands[0]:"";
+        }
+        function setup-project(){
+            root.project-list=[];root.project-labels=[];root.project-index=0;root.job-index=0;
+            root.task-name=root.saved-name;root.task-dir=root.saved-dir;root.task-cmd=root.saved-cmd;
+            root.form-message="폴더를 선택하면 실행할 작업을 추천해 드려요.";
+            root.page=6;
+            if !root.task-ready {root.browse();}
+        }
+        public function saved-project(ok:bool,msg:string){
+            root.saving=false;
+            root.form-message=msg;
+            if ok && root.page==6 {root.page=5;}
+        }
+        callback save-task(string,string,string);
         property<int> origin-page;
         in property<[Preset]> presets;
         in property<string> layout-notice;
@@ -159,13 +212,15 @@ slint::slint! {
         Rectangle {
             x:0px; y:48px; width:158px; height:parent.height - 77px; background:root.ground;
             Text {x:16px;y:10px;text:"만들기";font-size:12px;color:root.muted;}
-            Text {x:16px;y:109px;text:"휴대폰";font-size:12px;color:root.muted;}
+            Text {x:16px;y:142px;text:"휴대폰";font-size:12px;color:root.muted;}
             for label[i] in ["화면 조각","기기와 권한","연결과 화질"]: Action {
-                x:8px;y:32px + i * 33px + (i>0 ? 66px : 0px);width:142px;height:31px;
+                x:8px;y:32px + i * 33px + (i>0 ? 99px : 0px);width:142px;height:31px;
                 label:label; primary: root.page==i;
                 enabled: !root.modal;
                 activate=>{ if root.choosing{root.command("dismiss","",0);}root.page=i;root.choosing=false;root.index=-1;root.recording=false;root.close-picker(); }
             }
+            Action {x:8px;y:98px;width:142px;height:31px;label:"작업 기록";enabled:!root.modal;primary:root.page==5 || root.page==6;
+                activate=>{root.page=5;root.recording=false;root.choosing=false;root.close-picker();}}
             Action {x:8px;y:65px;width:142px;height:31px;label:"배치 편집";enabled:!root.modal;primary:root.page==3;
                 activate=>{root.page=3;root.choosing=false;root.close-picker();}}
             Text {x:20px;y:parent.height - 34px;color:root.muted;font-size:12px;text:"Built with Slint";}
@@ -259,6 +314,81 @@ slint::slint! {
             }
         }
 
+        if root.page==6: Rectangle {
+            x:158px;y:48px;width:parent.width - 158px;height:parent.height - 77px;background:root.surface;
+            Text{x:20px;y:13px;text:root.task-ready?"프로젝트 변경":"프로젝트 추가";color:root.ink;font-size:21px;font-weight:700;}
+            Text{x:20px;y:57px;text:"프로젝트 폴더";color:root.muted;}
+            LineEdit{x:20px;y:79px;width:parent.width - 159px;height:37px;text<=>root.task-dir;accessible-label:"프로젝트 폴더";enabled:root.form-enabled;
+                edited(v)=>{root.project-labels=[];root.project-list=[];root.task-cmd="";root.form-message="직접 입력하거나 찾아보기로 프로젝트를 선택해 주세요.";}}
+            Action{x:parent.width - 128px;y:79px;width:108px;height:37px;label:root.searching?"찾는 중…":"찾아보기";enabled:root.form-enabled;primary:root.task-dir=="";activate=>{root.browse();}}
+            Text{x:20px;y:131px;text:"프로젝트 이름";color:root.muted;}
+            LineEdit{x:20px;y:153px;width:parent.width * 0.4 - 28px;height:37px;text<=>root.task-name;enabled:root.form-enabled;accessible-label:"프로젝트 이름";}
+            Text{x:parent.width * 0.4 + 8px;y:131px;text:"감지된 프로젝트";color:root.muted;}
+            ComboBox{x:parent.width * 0.4 + 8px;y:153px;width:parent.width * 0.6 - 28px;height:37px;accessible-label:"감지된 프로젝트";
+                model:root.project-labels.length>0?root.project-labels:["직접 입력"];current-index<=>root.project-index;
+                enabled:root.form-enabled && root.project-labels.length>1;selected(v)=>{root.select-project(self.current-index);}}
+            Text{x:20px;y:206px;text:"실행할 작업";color:root.muted;}
+            Text{x:parent.width * 0.4 + 8px;y:206px;text:"명령";color:root.muted;}
+            ComboBox{x:20px;y:228px;width:parent.width * 0.4 - 28px;height:37px;accessible-label:"실행할 작업";
+                model:root.project-list.length>0?root.active-project.names:["직접 입력"];current-index<=>root.job-index;
+                enabled:root.form-enabled && root.active-project.commands.length>0;
+                selected(v)=>{root.task-cmd=self.current-index<root.active-project.commands.length?root.active-project.commands[self.current-index]:"";}}
+            LineEdit{x:parent.width * 0.4 + 8px;y:228px;width:parent.width * 0.6 - 28px;height:37px;text<=>root.task-cmd;enabled:root.form-enabled;accessible-label:"명령";
+                edited(v)=>{root.job-index=root.active-project.commands.length;}}
+            Rectangle{x:20px;y:283px;width:parent.width - 40px;height:71px;background:root.inset;border-radius:8px;
+                Text{x:12px;y:10px;width:parent.width - 24px;text:"조작이 허용된 휴대폰에서 실행할 수 있어요. 신뢰하는 프로젝트만 등록하세요.";color:root.ink;font-size:13px;wrap:word-wrap;}
+                Text{x:12px;y:42px;width:parent.width - 24px;text:root.form-message;color:root.muted;font-size:13px;overflow:elide;}
+            }
+            Action{x:parent.width - 244px;y:374px;width:106px;height:38px;label:"취소";enabled:root.form-enabled;activate=>{root.page=5;}}
+            Action{x:parent.width - 128px;y:374px;width:108px;height:38px;label:root.task-ready?"변경 저장":"등록";primary:true;
+                enabled:root.form-enabled && root.task-dir!="" && root.task-cmd!="";
+                activate=>{root.saving=true;root.save-task(root.task-name,root.task-dir,root.task-cmd);}}
+        }
+        if root.page==5: Rectangle {
+            x:158px;y:48px;width:parent.width - 158px;height:parent.height - 77px;
+            Text{x:20px;y:12px;text:"작업 기록";color:root.ink;font-size:21px;font-weight:700;}
+            Action{x:parent.width - 172px;y:8px;width:152px;height:36px;primary:true;label:root.task-ready?"프로젝트 변경":"＋ 프로젝트 추가";enabled:root.form-enabled;activate=>{root.setup-project();}}
+            ScrollView{x:18px;y:50px;width:parent.width - 30px;height:parent.height - 54px;content-height:510px;
+                Rectangle{
+                    x:0px;y:0px;width:parent.width - 14px;height:510px;
+                    Rectangle{x:0px;y:0px;width:parent.width;height:70px;background:root.inset;border-radius:10px;
+                        Image{x:12px;y:22px;width:25px;height:25px;source:root.task-icons[root.task-icon];colorize:root.task-tone==0?root.ink:root.tones[root.task-tone];}
+                        Text{x:48px;y:10px;width:parent.width - 180px;text:root.task-title;color:root.task-tone==0?root.ink:root.tones[root.task-tone];font-size:17px;font-weight:700;overflow:elide;}
+                        Text{x:48px;y:39px;width:parent.width - 180px;text:root.task-description;color:root.muted;overflow:elide;}
+                        Action{x:parent.width - 120px;y:15px;width:106px;height:40px;label:root.task-running?"■ 중지":root.task-idle?"▷ 실행":"▷ 다시";
+                            primary:!root.task-running;enabled:root.task-ready && !root.modal;
+                            activate=>{root.command(root.task-running?"task.stop":"task.run",root.task-version,0);}}
+                        Rectangle{x:0px;y:65px;height:5px;width:parent.width * root.task-progress;background:root.tones[3];}
+                    }
+                    Text{x:2px;y:86px;text:"최근 실행 시간";font-weight:700;color:root.ink;}
+                    if root.runs.length==0: Text{x:4px;y:146px;text:"아직 실행한 기록이 없어요." + (root.task-ready?" 위의 실행 버튼을 눌러 보세요.":" 프로젝트 추가에서 폴더를 선택해 주세요.");color:root.muted;}
+                    Rectangle{y:115px;height:190px;width:parent.width;
+                        for run[i] in root.runs: FocusScope{
+                            width:parent.width / 12;x:i * self.width;height:parent.height;
+                            accessible-role:button;accessible-label:run.info;
+                            accessible-action-default=>{root.run-id=run.id;}
+                            key-pressed(e)=>{if e.text==Key.Return || e.text==" "{root.run-id=run.id;return accept;}return reject;}
+                            Rectangle{background:parent.has-focus || root.run-id==run.id?root.inset:transparent;border-radius:5px;
+                                Rectangle{x:parent.width * 0.22;width:parent.width * 0.56;y:parent.height - self.height;
+                                    height:max(4px,parent.height * run.fraction);background:root.tones[run.tone];border-radius:3px;}
+                                Image{y:parent.height - max(4px,parent.height * run.fraction) - 20px;width:16px;height:16px;source:root.task-icons[run.symbol];colorize:root.tones[run.tone];}
+                            }
+                            TouchArea{clicked=>{root.run-id=run.id;parent.focus();}}
+                        }
+                        if root.typical-line>0: Rectangle{y:parent.height * (1 - root.typical-line);height:1px;for dot[i] in 60: Rectangle{x:i * parent.width / 60;width:parent.width / 100;height:1px;background:root.muted;}}
+                    }
+                    Text{x:2px;y:312px;text:root.typical-label;color:root.muted;font-size:12px;}
+                    for run in root.runs: Rectangle{
+                        visible:root.run-id==run.id;y:337px;height:112px;width:parent.width;background:root.inset;border-radius:8px;
+                        Text{x:10px;y:8px;width:parent.width - 20px;text:run.info;color:root.tones[run.tone];overflow:elide;}
+                        ScrollView{x:10px;y:32px;width:parent.width - 20px;height:72px;content-height:max(72px,log-text.preferred-height);
+                            log-text:=Text{width:parent.width - 12px;text:run.tail;color:root.ink;wrap:word-wrap;font-size:12px;}
+                        }
+                    }
+                    Text{x:2px;y:460px;width:parent.width - 12px;text:root.task-notice;color:root.muted;wrap:word-wrap;}
+                }
+            }
+        }
         if root.page==4: Rectangle {
             x:158px;y:48px;width:parent.width - 158px;height:parent.height - 77px;
             Text{x:20px;y:18px;text:"저장한 구성";color:root.ink;font-size:21px;font-weight:700;}
@@ -659,7 +789,131 @@ fn deck_editor(ui: &Settings, tx: std::sync::mpsc::Sender<Value>) {
         }));
     });
 }
+fn task_view(ui: &Settings, t: &Value) {
+    if !t.is_object() {
+        ui.set_task_ready(false);
+        return;
+    }
+    let spec = &t["spec"];
+    ui.set_saved_name(text(&spec["name"]));
+    ui.set_saved_dir(text(&spec["dir"]));
+    ui.set_saved_cmd(text(&spec["cmd"]));
+    let style = |r: &Value| match r["state"].as_str() {
+        Some("ok") => (2, "빌드 성공", 2),
+        Some("fail") => (3, "빌드 실패", 4),
+        Some("run") => (4, "빌드 중", 3),
+        Some("stop") => (1, "빌드 중지함", 0),
+        Some("unk") => (5, "빌드 상태 확인 안 됨", 4),
+        _ => (0, "빌드", 0),
+    };
+    let secs = |ms: u64| format!("{:.1}초", (ms / 100) as f64 / 10.);
+    let ms = t["ms"].as_u64().unwrap_or_default();
+    let typical = t["typical"].as_u64().unwrap_or_default();
+    let (icon, label, tone) = style(t);
+    let running = t["state"] == "run";
+    ui.set_task_tone(tone);
+    ui.set_task_icon(icon);
+    ui.set_task_idle(t["state"] == "idle");
+    ui.set_task_title(
+        format!(
+            "{label}{}",
+            if t["state"] == "idle" || t["state"] == "unk" {
+                String::new()
+            } else {
+                format!(" · {}", secs(ms))
+            }
+        )
+        .into(),
+    );
+    let sub = if t["ready"] != true {
+        "실행할 명령을 등록해 주세요.".into()
+    } else if running && typical > 0 {
+        format!(
+            "보통 {}{}",
+            secs(typical),
+            if ms > typical {
+                "보다 오래 걸려요"
+            } else {
+                " 걸려요"
+            }
+        )
+    } else if t["state"] == "fail" {
+        t["code"]
+            .as_u64()
+            .map_or("실행 설정을 확인해 주세요.".into(), |code| {
+                format!("종료 코드 {code} · 작업 기록을 확인해 주세요.")
+            })
+    } else {
+        t["name"].as_str().unwrap_or_default().to_owned()
+    };
+    ui.set_task_description(sub.into());
+    ui.set_task_notice(text(&t["notice"]));
+    ui.set_task_ready(t["ready"] == true);
+    ui.set_task_running(running);
+    ui.set_task_progress(if running && typical > 0 {
+        (ms as f32 / typical as f32).min(1.)
+    } else {
+        0.
+    });
+    let version = SharedString::from(t["revision"].to_string());
+    if version == ui.get_task_version() {
+        return;
+    }
+    ui.set_task_version(version);
+    let Some(rows) = t["runs"].as_array() else {
+        return;
+    };
+    let max = rows
+        .iter()
+        .filter_map(|r| r["ms"].as_u64())
+        .max()
+        .unwrap_or(0)
+        .max(15000) as f32
+        * 1.25;
+    ui.set_typical_line(typical as f32 / max);
+    ui.set_typical_label(if typical > 0 {
+        format!("기준선 · 성공했을 때 보통 {} 걸려요.", secs(typical)).into()
+    } else {
+        SharedString::default()
+    });
+    let runs: Vec<_> = rows
+        .iter()
+        .map(|r| {
+            let (sym, result, tone) = style(r);
+            let time = r["start"].as_u64().unwrap_or(0) / 1000;
+            let duration = r["ms"].as_u64().unwrap_or(0);
+            let code = r["code"]
+                .as_u64()
+                .map_or(String::new(), |c| format!(" · 종료 코드 {c}"));
+            RunRow {
+                id: r["start"].to_string().into(),
+                tone,
+                symbol: sym,
+                fraction: duration as f32 / max,
+                info: format!(
+                    "{:02}:{:02}:{:02} UTC · {result}{code} · {} · {}",
+                    time / 3600 % 24,
+                    time / 60 % 60,
+                    time % 60,
+                    if matches!(r["state"].as_str(), Some("run" | "unk")) {
+                        "—".to_owned()
+                    } else {
+                        secs(duration)
+                    },
+                    text(&r["name"])
+                )
+                .into(),
+                tail: text(&r["tail"]),
+            }
+        })
+        .collect();
+    if let Some(last) = runs.last() {
+        ui.set_run_id(last.id.clone())
+    }
+    ui.set_runs(ModelRc::new(slint::VecModel::from(runs)));
+}
 fn refresh(ui: &Settings, v: &Value) {
+    task_view(ui, &v["task"]);
     let settings = &v["profile"];
     if !ui.get_adjusting() {
         ui.set_ratio(settings["ratio"].as_u64().unwrap_or(42) as f32);
@@ -873,6 +1127,9 @@ fn main() -> Result<(), slint::PlatformError> {
     let (tx, rx) = std::sync::mpsc::channel::<Value>();
     editor(&ui, tx.clone());
     deck_editor(&ui, tx.clone());
+    project::connect(&ui);
+    let tasks = tx.clone();
+    ui.on_save_task(move |name,dir,cmd|{let _=tasks.send(json!({"v":1,"op":"task.save","name":name.as_str(),"dir":dir.as_str(),"cmd":cmd.as_str()}));});
     ui.on_command(move |op, id, mask| {
         if op == "copy" {
             if let Ok(ip) = id.parse::<std::net::Ipv4Addr>() {
@@ -910,8 +1167,17 @@ fn main() -> Result<(), slint::PlatformError> {
             let v=request(&cmd).unwrap_or_else(|_|json!({"error":"엔진에 연결할 수 없어요. 개인 네트워크와 엔진 실행 상태를 확인하세요."}));
             if v != last || cmd != poll {
                 last = v.clone();
+                let saving = cmd["op"] == "task.save";
                 if weak
-                    .upgrade_in_event_loop(move |ui| refresh(&ui, &v))
+                    .upgrade_in_event_loop(move |ui| {
+                        refresh(&ui, &v);
+                        if saving {
+                            let msg = v["task"]["notice"]
+                                .as_str()
+                                .unwrap_or("엔진 연결을 확인해 주세요.");
+                            ui.invoke_saved_project(msg == "명령을 저장했어요.", msg.into());
+                        }
+                    })
                     .is_err()
                 {
                     break;
