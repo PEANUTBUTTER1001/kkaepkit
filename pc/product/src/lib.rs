@@ -8,6 +8,7 @@ use std::{
     path::PathBuf,
 };
 
+pub mod deck;
 pub mod platform;
 pub mod state;
 pub mod tls;

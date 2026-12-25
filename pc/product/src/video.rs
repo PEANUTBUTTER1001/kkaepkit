@@ -17,20 +17,20 @@ use windows::Win32::{
 };
 
 #[derive(Clone, Default)]
-struct Target {
+pub(crate) struct Target {
     handle: usize,
     pid: u32,
     thread: u32,
-    title: String,
+    pub(crate) title: String,
 }
 impl Target {
-    fn hwnd(&self) -> HWND {
+    pub(crate) fn hwnd(&self) -> HWND {
         HWND(self.handle as _)
     }
     fn id(&self) -> String {
         format!("{}-{}-{}", self.handle, self.pid, self.thread)
     }
-    fn status(&self) -> &'static str {
+    pub(crate) fn status(&self) -> &'static str {
         unsafe {
             let h = self.hwnd();
             let mut pid = 0;
@@ -74,7 +74,7 @@ unsafe extern "system" fn collect(h: HWND, arg: LPARAM) -> windows::core::BOOL {
         true.into()
     }
 }
-fn unlocked() -> bool {
+pub(crate) fn unlocked() -> bool {
     unsafe {
         let Ok(d) = OpenInputDesktop(Default::default(), false, DESKTOP_READOBJECTS) else {
             return false;
@@ -185,6 +185,12 @@ impl Video {
             self.selected = id;
             self.pieces.push(Piece::empty(id));
         }
+    }
+    pub(crate) fn choice(&self, id: &str) -> Option<Target> {
+        self.choices
+            .iter()
+            .find(|t| t.id() == id && t.status() == "ready")
+            .cloned()
     }
     pub fn command(&mut self, op: &str, key: &str) {
         let idx = self.pieces.iter().position(|p| p.id.to_string() == key);

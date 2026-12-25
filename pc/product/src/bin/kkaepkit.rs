@@ -6,7 +6,8 @@ use slint::{ComponentHandle, ModelRc, SharedString};
 use std::{process::Command, time::Duration};
 slint::slint! {
     #[edition = "1.19"]
-    import { ScrollView, Palette } from "std-widgets.slint";
+    import { ScrollView, Palette, LineEdit } from "std-widgets.slint";
+    export struct ButtonSpec {col:int,row:int,name:string,shortcut:string,receiver:string,target:string,icon:int,tone:int,pressed:int,disabled:int,w:int,h:int}
     export struct Device { id:string, name:string, online:bool, view:bool, input:bool }
     export struct Part {id:string,title:string,source:string,shown:bool,sw:int,sh:int,cx:int,cy:int,cw:int,ch:int}
     export struct Choice {id:string,title:string,ready:bool}
@@ -80,6 +81,21 @@ slint::slint! {
         in-out property<bool> view;
         in-out property<bool> control;
         in-out property<string> removing;
+        in property<[ButtonSpec]> buttons;
+        in-out property<ButtonSpec> draft;
+        in-out property<int> index:-1;
+        in property<int> revision;
+        in property<int> grid-rows;
+        in property<string> notice;
+        in-out property<bool> recording;
+        in-out property<bool> pick-target;
+        property<[string]> colors:["회색","파랑","초록","노랑","빨강","분홍"];
+        property<[color]> tones:root.dark?[#b4c0c7,#74b7ff,#62d491,#f3c04f,#ff948a,#ff92cb]:[#46535c,rgb(11,95,191),#13693f,#7f5200,#ae231b,#a3226b];
+        property<[image]> icons:[@image-url("src/bin/icons/0.svg"),@image-url("src/bin/icons/1.svg"),@image-url("src/bin/icons/2.svg"),@image-url("src/bin/icons/3.svg"),@image-url("src/bin/icons/4.svg"),@image-url("src/bin/icons/5.svg"),@image-url("src/bin/icons/6.svg"),@image-url("src/bin/icons/7.svg"),@image-url("src/bin/icons/8.svg"),@image-url("src/bin/icons/9.svg"),@image-url("src/bin/icons/10.svg"),@image-url("src/bin/icons/11.svg"),@image-url("src/bin/icons/12.svg"),@image-url("src/bin/icons/13.svg"),@image-url("src/bin/icons/14.svg"),@image-url("src/bin/icons/15.svg"),@image-url("src/bin/icons/16.svg"),@image-url("src/bin/icons/17.svg"),@image-url("src/bin/icons/18.svg"),@image-url("src/bin/icons/19.svg"),@image-url("src/bin/icons/20.svg")];
+        callback choose(int);
+        callback capture(string,bool,bool,bool,bool);
+        callback commit-button(bool);
+        function close-picker(){root.pick-target=false;root.command("dismiss","",0);}
         property<int> page:1;
         property<bool> network:page==2;
         property<bool> choosing;
@@ -124,13 +140,15 @@ slint::slint! {
         Rectangle {
             x:0px; y:48px; width:158px; height:parent.height - 77px; background:root.ground;
             Text {x:16px;y:10px;text:"만들기";font-size:12px;color:root.muted;}
-            Text {x:16px;y:76px;text:"휴대폰";font-size:12px;color:root.muted;}
+            Text {x:16px;y:109px;text:"휴대폰";font-size:12px;color:root.muted;}
             for label[i] in ["화면 조각","기기와 권한","연결과 화질"]: Action {
-                x:8px;y:32px + i * 33px + (i>0 ? 33px : 0px);width:142px;height:31px;
+                x:8px;y:32px + i * 33px + (i>0 ? 66px : 0px);width:142px;height:31px;
                 label:label; primary: root.page==i;
                 enabled: !root.modal;
-                activate=>{ if root.choosing{root.command("dismiss","",0);}root.page=i;root.choosing=false; }
+                activate=>{ if root.choosing{root.command("dismiss","",0);}root.page=i;root.choosing=false;root.index=-1;root.recording=false;root.close-picker(); }
             }
+            Action {x:8px;y:65px;width:142px;height:31px;label:"배치 편집";enabled:!root.modal;primary:root.page==3;
+                activate=>{root.page=3;root.choosing=false;root.close-picker();}}
             Text {x:20px;y:parent.height - 34px;color:root.muted;font-size:12px;text:"Built with Slint";}
         }
         if root.page==0: Rectangle {
@@ -213,7 +231,119 @@ slint::slint! {
                     activate=>{root.choosing=!root.choosing;root.command(root.choosing?"windows":"dismiss","",0);}}
             }
         }
-        if root.page!=0: VerticalLayout {
+
+        if root.page==3: Rectangle {
+            x:158px;y:48px;width:parent.width - 158px;height:parent.height - 77px;
+            background:root.inset;
+            Text{x:16px;y:14px;text:"배치 편집";color:root.ink;font-size:21px;font-weight:700;}
+            Text{x:16px;y:55px;text:"개발자 · 작업";color:root.muted;}
+            ScrollView {
+                x:12px;y:84px;width:parent.width - 346px;height:parent.height - 146px;
+                content-height:root.grid-rows * 78px;
+                for b[i] in root.buttons: FocusScope {
+                    property<length> cell:(parent.width - 12px) / 4;
+                    x:b.col * self.cell;y:b.row * 78px;
+                    width:b.w * self.cell - 8px;height:b.h * 78px - 8px;
+                    enabled:!root.modal;
+                    accessible-role:button;accessible-label:b.name+" "+b.shortcut;
+                    accessible-action-default=>{if self.enabled {root.choose(i);}}
+                    key-pressed(e)=>{if self.enabled && (e.text==Key.Return || e.text==" "){root.choose(i);return accept;}return reject;}
+                    Rectangle{
+                        border-radius:9px;
+                        border-width:parent.has-focus || root.index==i?2px:1px;
+                        border-color:root.index==i?root.ink:root.tones[b.tone].with-alpha(0.6);
+                        background:press.pressed?root.tones[b.pressed]:root.tones[b.tone].with-alpha(0.15);
+                        Image{x:(parent.width - 20px)/2;y:parent.height/2 - 23px;width:20px;height:20px;source:root.icons[b.icon];colorize:press.pressed?root.surface:root.tones[b.tone];}
+                        Text{x:4px;y:parent.height/2 + 1px;width:parent.width - 8px;height:26px;
+                            horizontal-alignment:center;vertical-alignment:center;overflow:elide;
+                            text:b.name;color:press.pressed?root.surface:root.ink;font-size:13px;font-weight:700;}
+                        press:=TouchArea{enabled:!root.modal;clicked=>{root.choose(i);}}
+                    }
+                }
+            }
+            Action {width:parent.width - 354px;height:34px;x:14px;y:parent.height - 52px;label:"+ 버튼 추가";enabled:!root.modal && root.buttons.length<64;
+                activate=>{root.choose(root.buttons.length);}}
+
+
+            Rectangle{
+                x:parent.width - 322px;width:322px;height:parent.height;background:root.surface;
+                if root.index<0: Text{x:14px;y:14px;width:286px;text:root.notice;wrap:word-wrap;color:root.muted;}
+                if root.index<0: Text{text:"버튼을 고르거나 추가하세요.";horizontal-alignment:center;color:root.muted;}
+                if root.index>=0: ScrollView{
+                    x:14px;y:10px;width:294px;height:parent.height - 20px;
+                    content-height:516px;
+                    Rectangle{
+                        x:0px;y:0px;width:274px;height:516px;
+                        Text{x:0px;text:"이름";y:8px;color:root.muted;}
+                        LineEdit{x:78px;y:0px;height:34px;width:196px;text<=>root.draft.name;enabled:!root.modal;}
+                        Text{x:0px;y:48px;text:"누르면";color:root.muted;}
+                        LineEdit{x:78px;y:40px;height:34px;width:196px;text<=>root.draft.shortcut;enabled:!root.modal;}
+                        record:=FocusScope{
+                            x:0px;y:81px;width:274px;height:34px;
+                            key-pressed(e)=>{
+                                if !root.recording || root.modal || root.pick-target {return reject;}
+                                if e.text==Key.Escape {root.recording=false;return accept;}
+                                root.capture(e.text,e.modifiers.control,e.modifiers.alt,e.modifiers.shift,e.modifiers.meta);
+                                return accept;
+                            }
+                            Action{width:274px;height:34px;enabled:!root.modal;
+                                label:root.recording?"단축키를 눌러 주세요 · Esc 취소":"단축키 직접 입력";
+                                activate=>{root.recording=true;record.focus();}}
+                        }
+                        Text{x:0px;y:133px;text:"받는 창";color:root.muted;}
+                        Action {height:34px;x:78px;y:124px;width:196px;enabled:!root.modal;label:root.draft.receiver;
+                            activate=>{root.recording=false;root.command("windows","",0);root.pick-target=true;}}
+                        Text{x:0px;y:177px;text:"색";color:root.muted;}
+                        for tone[i] in root.tones: Rectangle{
+                            x:78px+i * 33px;y:169px;width:28px;height:28px;background:tone;border-radius:14px;
+                            border-width:root.draft.tone==i?3px:0px;border-color:root.ink;
+                            accessible-role:button;accessible-label:root.colors[i];
+                            accessible-action-default=>{if !root.modal{root.draft.tone=i;root.draft.pressed=i;}}
+                            TouchArea{enabled:!root.modal;clicked=>{root.draft.tone=i;root.draft.pressed=i;}}
+                        }
+                        Text{x:0px;y:213px;text:"아이콘";color:root.muted;}
+                        for icon[i] in root.icons: Rectangle{
+                            x:78px+mod(i,7) * 28px;y:209px+floor(i / 7) * 29px;width:26px;height:27px;
+                            background:root.draft.icon==i?root.inset:root.surface;border-radius:4px;
+                            border-width:root.draft.icon==i?1px:0px;border-color:root.ink;
+                            Image{x:3px;y:3px;width:20px;height:20px;source:icon;colorize:root.ink;}
+                            accessible-role:button;accessible-label:"아이콘 "+(i+1);
+                            accessible-action-default=>{if !root.modal{root.draft.icon=i;}}
+                            TouchArea{enabled:!root.modal;clicked=>{root.draft.icon=i;}}
+                        }
+                        Text{x:0px;y:312px;text:"크기";color:root.muted;}
+                        Action {height:34px;x:78px;y:304px;min-width:0px;width:94px;label:"너비 "+root.draft.w;enabled:!root.modal;
+                            activate=>{root.draft.w=mod(root.draft.w,4)+1;}}
+                        Action {height:34px;x:180px;y:304px;min-width:0px;width:94px;label:"높이 "+root.draft.h;enabled:!root.modal;
+                            activate=>{root.draft.h=mod(root.draft.h,4)+1;}}
+                        Text{x:0px;y:353px;text:"누름";color:root.muted;}
+                        Action {height:34px;x:78px;y:345px;width:196px;enabled:!root.modal;label:root.colors[root.draft.pressed];
+                            activate=>{root.draft.pressed=mod(root.draft.pressed+1,6);}}
+                        Text{x:0px;y:394px;text:"비활성";color:root.muted;}
+                        Action {height:34px;x:78px;y:386px;width:196px;enabled:!root.modal;label:root.colors[root.draft.disabled];
+                            activate=>{root.draft.disabled=mod(root.draft.disabled+1,6);}}
+                        for label[i] in ["저장","취소","지우기"]: Action{
+                            x:i * 93px;y:435px;min-width:0px;width:87px;height:38px;label:label;primary:i==0;danger:i==2;
+                            enabled:!root.modal && (i!=2 || root.index<root.buttons.length);
+                            activate=>{root.recording=false;if i==1{root.index=-1;}else{root.commit-button(i==2);}}
+                        }
+                        Text{x:0px;y:480px;width:274px;text:root.notice;color:root.muted;wrap:word-wrap;font-size:12px;}
+                    }
+                }
+                if root.pick-target: Rectangle{
+                    background:root.surface;
+                    TouchArea{}
+                    Action {height:34px;x:14px;y:12px;width:160px;label:"지금 쓰는 창";enabled:!root.modal;
+                        activate=>{root.draft.target="";root.draft.receiver="지금 쓰는 창";root.close-picker();}}
+                    Action {height:34px;x:192px;y:12px;width:110px;label:"취소";enabled:!root.modal;activate=>{root.close-picker();}}
+                    ScrollView{x:12px;y:58px;width:298px;height:parent.height - 72px;content-height:root.choices.length * 40px;
+                        for c[i] in root.choices: Action {height:34px;x:0px;width:274px;y:i * 40px;label:c.title;enabled:!root.modal && c.ready;
+                            activate=>{root.draft.target=c.id;root.draft.receiver=c.title;root.pick-target=false;}}
+                    }
+                }
+            }
+        }
+        if root.page==1 || root.page==2: VerticalLayout {
             x:182px;y:68px;width:parent.width - 206px;height:parent.height - 117px;spacing:24px;
             HorizontalLayout {
                 height:36px;
@@ -233,6 +363,7 @@ slint::slint! {
             if root.network: ScrollView {
                 VerticalLayout {
                     spacing:12px; alignment:start;
+                    Text {text:"화면이 밀려도 버튼을 먼저 전달해요.";color:root.muted;font-size:13px;}
                     Text { text:"화면이 휴대폰에 보이기까지";font-size:14px;font-weight:700;color:root.ink; }
                     if root.delay!="": Text {text:root.delay;font-size:28px;font-weight:700;color:root.ink;}
                     if root.delay!="": HorizontalLayout {
@@ -404,7 +535,128 @@ fn editor(ui: &Settings, tx: std::sync::mpsc::Sender<Value>) {
         }
     });
 }
+fn deck_editor(ui: &Settings, tx: std::sync::mpsc::Sender<Value>) {
+    use slint::Model;
+    let weak = ui.as_weak();
+    ui.on_choose(move |index| {
+        let Some(ui) = weak.upgrade() else { return };
+        let b = ui
+            .get_buttons()
+            .row_data(index as usize)
+            .unwrap_or_else(|| ButtonSpec {
+                w: 1,
+                h: 1,
+                receiver: "지금 쓰는 창".into(),
+                ..Default::default()
+            });
+        ui.set_draft(b);
+        ui.set_index(index);
+        ui.set_recording(false);
+    });
+    let weak = ui.as_weak();
+    ui.on_capture(move |key, ctrl, alt, shift, meta| {
+        let Some(ui) = weak.upgrade() else { return };
+        let Some(c) = key.chars().next() else { return };
+        let k = match c {
+            '\u{f704}'..='\u{f71b}' => format!("F{}", c as u32 - 0xf703),
+            '\u{f700}' => "Up".into(),
+            '\u{f701}' => "Down".into(),
+            '\u{f702}' => "Left".into(),
+            '\u{f703}' => "Right".into(),
+            '\t' => "Tab".into(),
+            '\n' | '\r' => "Enter".into(),
+            ' ' => "Space".into(),
+            '\u{7f}' => "Delete".into(),
+            '\u{8}' => "Backspace".into(),
+            c if c.is_ascii_alphanumeric() => c.to_ascii_uppercase().to_string(),
+            _ => return,
+        };
+        let mut parts = vec![];
+        for (flag, label) in [
+            (ctrl, "Ctrl"),
+            (alt, "Alt"),
+            (shift, "Shift"),
+            (meta, "Win"),
+        ] {
+            if flag {
+                parts.push(label)
+            }
+        }
+        parts.push(&k);
+        let mut b = ui.get_draft();
+        b.shortcut = parts.join("+").into();
+        ui.set_draft(b);
+        ui.set_recording(false);
+    });
+    let weak = ui.as_weak();
+    ui.on_commit_button(move |remove| {
+        let Some(ui) = weak.upgrade() else { return };
+        let b = ui.get_draft();
+        let button = json!({
+            "name":b.name.trim(), "shortcut":b.shortcut.trim(), "icon":b.icon,
+            "color":b.tone, "pressed":b.pressed, "disabled":b.disabled,
+            "w":b.w, "h":b.h, "bound":false
+        });
+        let _ = tx.send(json!({
+            "v":1, "op":if remove {"deck.remove"} else {"deck.save"},
+            "revision":ui.get_revision(), "index":ui.get_index(),
+            "target":b.target.as_str(), "button":button
+        }));
+    });
+}
 fn refresh(ui: &Settings, v: &Value) {
+    let deck = &v["deck"];
+    let rev = deck["revision"].as_i64().unwrap_or_default() as i32;
+    ui.set_notice(text(&deck["notice"]));
+    if rev != ui.get_revision() {
+        let mut rows: Vec<_> = deck["items"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|b| {
+                let n = |k: &str| b[k].as_i64().unwrap_or_default() as i32;
+                let bound = b["bound"] == true;
+                ButtonSpec {
+                    col: 0,
+                    row: 0,
+                    name: text(&b["name"]),
+                    shortcut: text(&b["shortcut"]),
+                    receiver: if bound {
+                        b["target"].as_str().unwrap_or("창 고르기").into()
+                    } else {
+                        "지금 쓰는 창".into()
+                    },
+                    target: if bound { "keep".into() } else { "".into() },
+                    icon: n("icon"),
+                    tone: n("color"),
+                    pressed: n("pressed"),
+                    disabled: n("disabled"),
+                    w: n("w"),
+                    h: n("h"),
+                }
+            })
+            .collect();
+        let mut occupied = std::collections::BTreeSet::new();
+        let mut slot = 0;
+        for b in &mut rows {
+            while slot % 4 + b.w > 4 || (0..b.w).any(|x| occupied.contains(&(slot + x))) {
+                slot += 1;
+            }
+            b.col = slot % 4;
+            b.row = slot / 4;
+            for y in 0..b.h {
+                for x in 0..b.w {
+                    occupied.insert(slot + y * 4 + x);
+                }
+            }
+            slot += b.w;
+        }
+        ui.set_grid_rows(occupied.last().map_or(0, |v| v / 4 + 1));
+        ui.set_revision(rev);
+        ui.set_buttons(ModelRc::new(slint::VecModel::from(rows)));
+        ui.set_index(-1);
+        ui.set_pick_target(false);
+    }
     let video = &v["video"];
     ui.set_online(
         v["devices"]
@@ -534,6 +786,7 @@ fn main() -> Result<(), slint::PlatformError> {
     ui.set_status("엔진에 연결하는 중".into());
     let (tx, rx) = std::sync::mpsc::channel::<Value>();
     editor(&ui, tx.clone());
+    deck_editor(&ui, tx.clone());
     ui.on_command(move |op, id, mask| {
         if op == "copy" {
             if let Ok(ip) = id.parse::<std::net::Ipv4Addr>() {

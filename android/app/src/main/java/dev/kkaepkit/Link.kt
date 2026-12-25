@@ -88,7 +88,8 @@ internal class Channel(socket: SSLSocket) {
     }
 }
 
-data class Screen(val stage: String, val code: String = "", val mask: Int = 0, val message: String = "", val video: String = "", val epoch:Long = 0, val overlay:Boolean=false, val pieces:Map<String,String> = emptyMap())
+data class Screen(val stage: String, val code: String = "", val mask: Int = 0, val message: String = "", val video: String = "", val epoch:Long = 0, val overlay:Boolean=false, val pieces:Map<String,String> = emptyMap(),
+    val buttons:List<Shortcut> = emptyList(), val revision:Long=0, val feedback:String="")
 
 class Link(private val context: Context, private val show: (Screen)->Unit) {
     @Volatile private var transport: Socket? = null
@@ -99,7 +100,12 @@ class Link(private val context: Context, private val show: (Screen)->Unit) {
     @Volatile internal var clockOffset:Long?=null
     @Volatile internal var report: Pair<Long,LongArray>? = null
     internal fun endpoint(epoch:Long) = endpoint?.takeIf { it.epoch==epoch && !cancelled }
+    private data class Tap(val revision:Long,val index:Int,val time:Long=System.nanoTime()/1000)
+    private val taps=java.util.concurrent.ArrayBlockingQueue<Tap>(8)
+    fun tap(revision:Long,index:Int):Boolean = !cancelled && taps.offer(Tap(revision,index))
+    fun clearTaps(){ taps.clear() }
     fun stop() {
+        clearTaps()
         endpoint=null
         cancelled = true
         runCatching { transport?.close() }
@@ -123,6 +129,7 @@ class Link(private val context: Context, private val show: (Screen)->Unit) {
     }
     fun connect(address: String) {
         var online = false
+        var pending=false
         try {
             val ip = InetAddress.getByAddress(address.split('.').map { it.toInt().toByte() }.toByteArray())
             require(ip is Inet4Address && ip.isSiteLocalAddress)
@@ -179,6 +186,10 @@ class Link(private val context: Context, private val show: (Screen)->Unit) {
                         response=channel.read()
                     } else check(known)
                     val session=response.getString("session")
+                    var seq=0L
+                    var lastTap=0L
+                    var feedback=""
+                    var until=0L
                     val probes=java.util.ArrayDeque<Pair<Long,Long>>()
                     while (!cancelled) {
                         check(response.getString("op")=="snapshot" && response.getInt("v")==1 &&
@@ -199,9 +210,36 @@ class Link(private val context: Context, private val show: (Screen)->Unit) {
                                 states[piece.getString("id")]=piece.getString("state")
                             }
                         }
+                        val deck=response.optJSONObject("deck")
+                        val buttons=deck?.let { shortcuts(it.getJSONArray("items")) }.orEmpty()
+                        val revision=deck?.getLong("revision") ?: 0L
+                        if(pending){
+                            val result=response.getJSONObject("result")
+                            check(result.getLong("seq")==seq)
+                            pending=false
+                            feedback=result.getString("message")
+                            until=System.nanoTime()+1_800_000_000L
+                            if((context.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE)!=0){
+                                val delay=clockOffset?.let { result.getLong("clock")+it-lastTap }
+                                android.util.Log.d("KkaepKitTap","status="+result.getString("status")+" us="+delay+" rtt="+(System.nanoTime()/1000-lastTap))
+                            }
+                        }
                         show(Screen("online",mask=mask,video=state,epoch=epoch,
+                            buttons=buttons,revision=revision,feedback=if(System.nanoTime()<until)feedback else "",
                             overlay=video?.optBoolean("overlay")==true,pieces=states))
-                        Thread.sleep(1000)
+                        val tap=taps.poll(1000,java.util.concurrent.TimeUnit.MILLISECONDS)
+                        if(cancelled)break
+                        if(tap!=null && (tap.revision!=revision || System.nanoTime()/1000-tap.time>=250000)){
+                            feedback="오래된 입력을 취소했어요."
+                            until=System.nanoTime()+1_800_000_000L
+                        } else if(tap!=null){
+                            lastTap=tap.time
+                            pending=true
+                            channel.send("command","session" to session,"seq" to ++seq,
+                                "revision" to tap.revision,"index" to tap.index)
+                            response=channel.read()
+                            continue
+                        }
                         val stats=report?.takeIf { it.first==epoch && state=="ready" }
                         val sent=System.nanoTime()/1000
                         channel.send("ping","session" to session,"epoch" to epoch,
@@ -220,6 +258,7 @@ class Link(private val context: Context, private val show: (Screen)->Unit) {
         } catch (e: Exception) {
             if (!cancelled) {
                 val msg=when {
+                    pending -> "결과 확인 안 됨 · 연결이 끊겼어요."
                     online -> "연결이 끊겼어요. 등록 상태와 PC를 확인해 주세요."
                     generateSequence<Throwable>(e) { it.cause }.any { it is CertificateException } ->
                         "PC 인증서가 달라요. 등록 정보를 확인해 주세요."

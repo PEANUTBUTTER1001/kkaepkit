@@ -252,26 +252,42 @@ fn session(
     let session = hex(&random()?);
     let mut previous = Instant::now();
     let mut first = true;
+    let mut history = deck::History::default();
+    let mut result = Value::Null;
     loop {
-        let (mask, video) = {
+        let (mask, video, buttons) = {
             let mut state = s.lock().unwrap();
             let mask = state.device(&fp).ok_or("revoked")?.mask;
             if first {
                 state.video.session = session.clone();
                 state.online = Some((fp.clone(), c.sock.stream.try_clone()?));
             }
-            (mask, state.video.remote(mask))
+            (
+                mask,
+                state.video.remote(mask),
+                if mask & 2 != 0 && video::unlocked() {
+                    state.deck.snapshot(false)
+                } else {
+                    Value::Null
+                },
+            )
         };
         write(
             c,
-            &json!({"op":"snapshot","v":VERSION,"session":session,"mask":mask,"video":video,"clock":capture::now()}),
+            &json!({"op":"snapshot","v":VERSION,"session":session,"mask":mask,"deck":buttons,"result":result,"video":video,"clock":capture::now()}),
         )?;
         first = false;
         let ping = message(c)?;
         if ping["session"] != session || previous.elapsed() > Duration::from_secs(3) {
             return Err("heartbeat".into());
         }
-        if ping["op"] != "ping" {
+        result = Value::Null;
+        if ping["op"] == "command" {
+            let st = s.lock().unwrap();
+            let allowed = st.device(&fp).ok_or("revoked")?.permits("input");
+            let (status, message) = st.deck.run(&ping, allowed, &mut history);
+            result = json!({"seq":ping["seq"].as_u64(),"status":status,"message":message,"clock":capture::now()});
+        } else if ping["op"] != "ping" {
             let reason = s
                 .lock()
                 .unwrap()
