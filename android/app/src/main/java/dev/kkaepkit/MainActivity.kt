@@ -30,9 +30,11 @@ class MainActivity: ComponentActivity() {
     private var screen by mutableStateOf(Screen("address"))
     private var address by mutableStateOf("")
     private var inForeground by mutableStateOf(false)
-    override fun onStart(){super.onStart();inForeground=true}
+    override fun onResume(){super.onResume();inForeground=true}
+    override fun onPause(){inForeground=false;link?.clearPad();super.onPause()}
     override fun onStop(){link?.clearTaps();inForeground=false;super.onStop()}
     private fun cancel() {
+        link?.clearPad()
         val active = link
         link = null
         screen = Screen("address")

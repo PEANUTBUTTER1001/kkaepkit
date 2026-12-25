@@ -1,6 +1,7 @@
 package dev.kkaepkit
 
 import androidx.compose.foundation.*
+import androidx.compose.foundation.selection.*
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -34,14 +35,29 @@ private fun videoMessage(status:String)=when(status){
 @Composable
 internal fun Hybrid(link:Link,s:Screen,foreground:Boolean,address:String,
                     ink:Color,bg:Color,muted:Color,line:Color,bad:Color,disconnect:()->Unit){
+    var mouse by remember(link){mutableStateOf(false)}
+    androidx.activity.compose.BackHandler(mouse){link.clearPad();mouse=false}
     Column(Modifier.fillMaxSize().background(bg).systemBarsPadding()){
         Row(Modifier.zIndex(1f).fillMaxWidth().background(bg).padding(horizontal=12.dp),verticalAlignment=Alignment.CenterVertically){
-            BasicText("함께 보기",Modifier.weight(1f),
+            BasicText(if(mouse)"터치패드" else "함께 보기",Modifier.weight(1f),
                 style=TextStyle(fontSize=18.sp,fontWeight=FontWeight.Bold,color=ink))
             BasicText("연결 끊기",Modifier.clickable(role=Role.Button,onClick=disconnect)
                 .padding(vertical=14.dp,horizontal=6.dp),style=TextStyle(color=muted,fontSize=13.sp))
         }
-        BoxWithConstraints(Modifier.fillMaxSize()){
+        Row(Modifier.fillMaxWidth().background(bg).zIndex(1f).selectableGroup()){
+            listOf("화면","마우스").forEachIndexed { index,title ->
+                val active=mouse==(index==1)
+                Column(Modifier.weight(1f).selectable(active,role=Role.Tab){
+                    if(!active){link.clearTaps();mouse=index==1}
+                },horizontalAlignment=Alignment.CenterHorizontally){
+                    BasicText(title,Modifier.padding(vertical=10.dp),style=TextStyle(
+                        fontSize=14.sp,color=if(active)ink else muted,fontWeight=FontWeight.SemiBold))
+                    Box(Modifier.fillMaxWidth().height(2.dp).background(if(active)ink else Color.Transparent))
+                }
+            }
+        }
+        if(mouse) Touchpad(link,s,foreground,ink,bg,muted,line,bad)
+        else BoxWithConstraints(Modifier.fillMaxSize()){
             val available=(maxHeight-20.dp).coerceAtLeast(1.dp)
             val pixels=with(LocalDensity.current){available.toPx()}
             val adjustable=foreground && s.mask and 1!=0 && s.video!="locked"

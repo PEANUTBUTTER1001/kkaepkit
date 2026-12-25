@@ -73,6 +73,13 @@ internal class Channel(socket: SSLSocket) {
         output.write(bytes)
         output.flush()
     }
+    fun pad(session:String,seq:Long,time:Long,kind:Int,x:Int,y:Int){
+        val frame=java.nio.ByteBuffer.allocate(91)
+        frame.putInt(85).putShort(257).put(session.toByteArray(Charsets.US_ASCII))
+            .putLong(seq).putLong(time).put(kind.toByte()).putShort(x.toShort()).putShort(y.toShort())
+        output.write(frame.array())
+        output.flush()
+    }
     fun read(): JSONObject {
         val n = input.readInt()
         require(n in 2..1048576 && input.readUnsignedShort() == 256)
@@ -90,7 +97,7 @@ internal class Channel(socket: SSLSocket) {
 
 data class Screen(val stage: String, val code: String = "", val mask: Int = 0, val message: String = "", val video: String = "", val epoch:Long = 0, val overlay:Boolean=false, val pieces:Map<String,String> = emptyMap(),
     val buttons:List<Shortcut> = emptyList(), val revision:Long=0, val feedback:String="",
-    val task:BuildTask?=null,val ratio:Int=42, val splitError:Boolean=false)
+    val pad:Boolean=false,val task:BuildTask?=null,val ratio:Int=42, val splitError:Boolean=false)
 
 internal fun validPcAddress(address:String):Boolean {
     val parts=address.split('.')
@@ -111,11 +118,29 @@ class Link(private val context: Context, private val show: (Screen)->Unit) {
     private data class BuildRequest(val task:BuildTask,val time:Long=System.nanoTime()/1000):Request
     internal fun build(task:BuildTask)=!cancelled && taps.offer(BuildRequest(task))
     private data class Split(val epoch:Long,val previous:Int,val percent:Int):Request
-    private val taps=java.util.concurrent.ArrayBlockingQueue<Request>(8)
+    private val taps=java.util.concurrent.LinkedBlockingDeque<Request>(16)
+    private class Pad(val generation:Long,val kind:Int,val x:Int,val y:Int,val time:Long):Request
+    @Volatile private var padGeneration=0L
+    fun clearPad(){
+        padGeneration++
+        taps.removeIf { it is Pad }
+    }
+    internal fun pointer(kind:Int,x:Int=0,y:Int=0,time:Long=System.nanoTime()/1000):Boolean{
+        if(cancelled)return false
+        val generation=padGeneration
+        val tail=taps.peekLast() as? Pad
+        if(kind<2 && tail!=null && tail.kind==kind && time-tail.time<80000 &&
+            tail.generation==generation && kotlin.math.abs(tail.x+x)<=8192 && kotlin.math.abs(tail.y+y)<=8192 &&
+            taps.removeLastOccurrence(tail)){
+            if(tail.x+x==0 && tail.y+y==0)return true
+            return taps.offer(Pad(generation,kind,tail.x+x,tail.y+y,tail.time))
+        }
+        return taps.offer(Pad(generation,kind,x,y,time))
+    }
     fun resize(epoch:Long,previous:Int,percent:Int)=
         !cancelled && percent in 25..75 && taps.offer(Split(epoch,previous,percent))
     fun tap(revision:Long,index:Int):Boolean = !cancelled && taps.offer(Tap(revision,index))
-    fun clearTaps(){ taps.clear() }
+    fun clearTaps(){ clearPad(); taps.clear() }
     fun stop() {
         clearTaps()
         endpoint=null
@@ -254,11 +279,26 @@ class Link(private val context: Context, private val show: (Screen)->Unit) {
                                 it.getLong("ms"),it.getLong("typical"),if(it.isNull("code"))"" else it.getLong("code").toString())
                         }
                         building=task?.state=="run"
-                        show(Screen("online",task=task,mask=mask,video=state,epoch=epoch,
+                        val pad=response.optBoolean("pad")
+                        val received=System.nanoTime()/1000
+                        val offset=clockOffset ?: (received-response.optLong("clock"))
+                        if(mask and 2==0 || revision==0L)clearPad()
+                        show(Screen("online",pad=pad,task=task,mask=mask,video=state,epoch=epoch,
                             buttons=buttons,revision=revision,ratio=ratio,splitError=splitError,feedback=if(System.nanoTime()<until)feedback else "",
                             overlay=video?.optBoolean("overlay")==true,pieces=states))
                         val request=taps.poll(if(building)300L else 1000L,java.util.concurrent.TimeUnit.MILLISECONDS)
                         if(cancelled)break
+                        if(request is Pad && request.generation==padGeneration && pad && revision!=0L && mask and 2!=0){
+                            if(System.nanoTime()/1000-request.time<250000){
+                                lastTap=request.time
+                                pending=true
+                                channel.pad(session,++seq,lastTap-offset,request.kind,request.x,request.y)
+                                response=channel.read()
+                                continue
+                            }
+                            feedback="오래된 입력을 취소했어요."
+                            until=System.nanoTime()+1_800_000_000L
+                        }
                         if(request is BuildRequest && System.nanoTime()/1000-request.time<1000000){
                             lastTap=request.time
                             pending=true

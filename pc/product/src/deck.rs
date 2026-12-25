@@ -342,7 +342,7 @@ fn sequence(keys: &[u16]) -> Vec<INPUT> {
 }
 type Failure = (&'static str, &'static str);
 // For an interrupted batch only the unpaired downs require compensation.
-fn deliver(batch: &[INPUT], mut send: impl FnMut(&[INPUT]) -> usize) -> bool {
+pub(crate) fn deliver(batch: &[INPUT], mut send: impl FnMut(&[INPUT]) -> usize) -> bool {
     let sent = send(batch);
     if sent == batch.len() {
         return true;

@@ -10,6 +10,7 @@ use std::{
 
 pub mod deck;
 mod job;
+mod pad;
 pub mod platform;
 mod profile;
 pub mod state;
@@ -69,10 +70,24 @@ pub fn code(
     ))
 }
 pub fn read(r: &mut impl Read) -> Result<Value> {
+    match read_control(r, "")? {
+        Control::Json(v) => Ok(v),
+        Control::Pad(_) => Err("frame".into()),
+    }
+}
+enum Control {
+    Json(Value),
+    Pad(pad::Packet),
+}
+fn read_control(r: &mut impl Read, session: &str) -> Result<Control> {
     let mut header = [0; 6];
     r.read_exact(&mut header)?;
     let size = u32::from_be_bytes(header[..4].try_into()?) as usize;
-    // R05 accepts only the control envelope. Do not allocate for unknown kinds.
+    if header[4..] == [1, 1] && size == pad::SIZE && session.len() == 64 {
+        let mut data = [0; pad::SIZE];
+        r.read_exact(&mut data)?;
+        return Ok(Control::Pad(pad::Packet::decode(&data, session)?));
+    }
     if header[4..] != [1, 0] || !(2..=MAX_CONTROL).contains(&size) {
         return Err("frame".into());
     }
@@ -82,7 +97,7 @@ pub fn read(r: &mut impl Read) -> Result<Value> {
     if !v.is_object() {
         return Err("message".into());
     }
-    Ok(v)
+    Ok(Control::Json(v))
 }
 pub fn write(w: &mut impl Write, v: &Value) -> Result<()> {
     let data = serde_json::to_vec(v)?;
