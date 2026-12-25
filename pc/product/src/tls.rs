@@ -280,10 +280,24 @@ fn session(
         };
         write(
             c,
-            &json!({"op":"snapshot","v":VERSION,"session":session,"mask":mask,"task":task,"deck":buttons,"ratio":ratio,"result":result,"video":video,"clock":capture::now()}),
+            &json!({"op":"snapshot","pad":true,"v":VERSION,"session":session,"mask":mask,"task":task,"deck":buttons,"ratio":ratio,"result":result,"video":video,"clock":capture::now()}),
         )?;
         first = false;
-        let ping = message(c)?;
+        c.sock.deadline = Instant::now() + Duration::from_secs(3);
+        let ping = match read_control(c, &session)? {
+            Control::Json(v) => v,
+            Control::Pad(packet) => {
+                if previous.elapsed() > Duration::from_secs(3) {
+                    return Err("heartbeat".into());
+                }
+                let st = s.lock().unwrap();
+                let allowed = st.device(&fp).ok_or("revoked")?.permits("input");
+                let (status, message) = packet.apply(allowed, &mut history);
+                result = json!({"seq":packet.seq,"status":status,"message":message,"clock":capture::now()});
+                previous = Instant::now();
+                continue;
+            }
+        };
         if ping["session"] != session || previous.elapsed() > Duration::from_secs(3) {
             return Err("heartbeat".into());
         }
