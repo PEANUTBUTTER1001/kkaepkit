@@ -29,7 +29,7 @@ class MainActivity: ComponentActivity() {
     private var address by mutableStateOf("")
     private var inForeground by mutableStateOf(false)
     override fun onStart(){super.onStart();inForeground=true}
-    override fun onStop(){inForeground=false;super.onStop()}
+    override fun onStop(){link?.clearTaps();inForeground=false;super.onStop()}
     private fun cancel() {
         val active = link
         link = null
@@ -117,6 +117,13 @@ class MainActivity: ComponentActivity() {
                             "unsupported" -> "PC에서 화면 압축을 시작하지 못했어요."
                             else -> "PC의 화면 조각에서 창 고르기를 눌러 주세요."
                         },16f,secondary)
+                        if(current.mask and 2==0) {
+                            label("이 휴대폰은 조작이 꺼져 있어요. PC의 기기와 권한에서 허용해 주세요.",13f,bad)
+                        } else if(inForeground && current.revision!=0L){
+                            key(current.revision) {
+                                ButtonDeck(current,ink,bg){ i -> link?.tap(current.revision,i)==true }
+                            }
+                        } else if(inForeground) label("PC 잠금을 해제해 주세요.")
                         title("연결됨")
                         label(address,18f)
                         for((i,name) in listOf("화면 보기","조작").withIndex()) {

@@ -24,7 +24,7 @@ impl Device {
             "camera" => "cam",
             _ => return "denied",
         };
-        // R05 has no action handlers. Even permitted operations cannot execute yet.
+        // Fallback for operations without a dedicated handler.
         if self.permits(permission) {
             "unsupported"
         } else {
@@ -53,6 +53,7 @@ pub struct Pending {
 }
 pub struct State {
     pub video: video::Video,
+    pub deck: deck::Deck,
     registry: Registry,
     pub pending: Option<Pending>,
     until: Option<Instant>,
@@ -84,6 +85,7 @@ impl State {
         };
         Ok(Self {
             registry,
+            deck: deck::Deck::load(&root().join("buttons.json")),
             video: Default::default(),
             pending: None,
             until: None,
@@ -160,6 +162,7 @@ impl State {
         self.video
             .command(v["op"].as_str().unwrap_or_default(), key);
         match v["op"].as_str() {
+            Some(op @ ("deck.save" | "deck.remove")) => self.deck.edit(op, v, &self.video),
             Some("open") if !self.cooldown() && self.pending.is_none() => {
                 self.until = Some(Instant::now() + Duration::from_secs(600));
                 self.error.clear();
@@ -211,7 +214,7 @@ impl State {
             .pending
             .as_ref()
             .map(|p| json!({"id":p.id,"code":p.code,"name":p.name,"confirmed":p.confirmed}));
-        json!({"video":self.video.local(),"v":1,"address":self.address,"open":self.open(),"blocked":self.cooldown(),"devices":devices,"pending":pending,"error":self.error})
+        json!({"deck":self.deck.snapshot(true),"video":self.video.local(),"v":1,"address":self.address,"open":self.open(),"blocked":self.cooldown(),"devices":devices,"pending":pending,"error":self.error})
     }
 }
 
@@ -221,6 +224,7 @@ mod tests {
     fn empty() -> State {
         State {
             registry: Registry::default(),
+            deck: Default::default(),
             video: Default::default(),
             pending: None,
             until: None,
