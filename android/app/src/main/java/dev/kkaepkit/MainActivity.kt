@@ -107,11 +107,12 @@ class MainActivity: ComponentActivity() {
                     }
                     "online" -> {
                         if (inForeground && current.video=="ready") {
-                            link?.let { active -> key(active,current.epoch) { VideoPanel(active,current.epoch,current.overlay) } }
+                            link?.let { active -> key(active,current.epoch) { VideoPanel(active,current.epoch,current.overlay,current.pieces) } }
                         } else label(when(current.video){
                             "denied" -> "화면 보기 권한이 없어요."
                             "min" -> "창이 최소화됐어요"
-                            "closed" -> "창이 닫혔어요"
+                            "closed" -> "창이 닫혔어요. PC에서 다른 창을 골라 주세요."
+                            "outside" -> "선택 영역이 창 밖에 있어요."
                             "locked","hidden" -> "화면을 가렸어요."
                             "unsupported" -> "PC에서 화면 압축을 시작하지 못했어요."
                             else -> "PC의 화면 조각에서 창 고르기를 눌러 주세요."

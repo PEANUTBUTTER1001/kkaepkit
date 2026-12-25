@@ -88,7 +88,7 @@ internal class Channel(socket: SSLSocket) {
     }
 }
 
-data class Screen(val stage: String, val code: String = "", val mask: Int = 0, val message: String = "", val video: String = "", val epoch:Long = 0, val overlay:Boolean=false)
+data class Screen(val stage: String, val code: String = "", val mask: Int = 0, val message: String = "", val video: String = "", val epoch:Long = 0, val overlay:Boolean=false, val pieces:Map<String,String> = emptyMap())
 
 class Link(private val context: Context, private val show: (Screen)->Unit) {
     @Volatile private var transport: Socket? = null
@@ -191,7 +191,16 @@ class Link(private val context: Context, private val show: (Screen)->Unit) {
                         val state=if(mask and 1==0) "denied" else video?.optString("status") ?: "empty"
                         val epoch=video?.optLong("epoch") ?: 0L
                         endpoint=if(state=="ready") Endpoint(network,ip,address,session,epoch,pc.hex()) else null
-                        show(Screen("online",mask=mask,video=state,epoch=epoch,overlay=video?.optBoolean("overlay")==true))
+                        val states=mutableMapOf<String,String>()
+                        video?.optJSONArray("pieces")?.let { pieces ->
+                            require(pieces.length()<=4)
+                            repeat(pieces.length()) { i ->
+                                val piece=pieces.getJSONObject(i)
+                                states[piece.getString("id")]=piece.getString("state")
+                            }
+                        }
+                        show(Screen("online",mask=mask,video=state,epoch=epoch,
+                            overlay=video?.optBoolean("overlay")==true,pieces=states))
                         Thread.sleep(1000)
                         val stats=report?.takeIf { it.first==epoch && state=="ready" }
                         val sent=System.nanoTime()/1000

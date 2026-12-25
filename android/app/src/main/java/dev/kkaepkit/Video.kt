@@ -24,16 +24,44 @@ import kotlin.concurrent.thread
 
 private const val MAX_VIDEO=4*1024*1024
 private fun micros()=System.nanoTime()/1000
-private data class Display(val ratio:Float=16f/9, val message:String="영상을 시작하고 있어요.",val stats:String="")
+private data class Tile(val id:String,val x:Float,val y:Float,val width:Float,val height:Float)
+private data class Display(val ratio:Float=0.9f, val message:String="영상을 시작하고 있어요.",val stats:String="",val tiles:List<Tile> = emptyList())
 
 @Composable
-internal fun VideoPanel(link:Link,epoch:Long,overlay:Boolean) {
+internal fun VideoPanel(link:Link,epoch:Long,overlay:Boolean,pieces:Map<String,String>) {
     var screen by remember { mutableStateOf(Display()) }
-    val player=remember { Player(link,epoch){ screen=it } }
+    val width=androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp-44
+    val aspect=(width/360f).coerceIn(0.5625f,1.7777f)
+    val player=remember(aspect) { Player(link,epoch,aspect){ screen=it } }
     DisposableEffect(player) { onDispose { player.stop() } }
-    Box(Modifier.fillMaxWidth().heightIn(min=160.dp,max=360.dp).aspectRatio(screen.ratio).background(Color.Black),contentAlignment=Alignment.Center) {
+    BoxWithConstraints(Modifier.fillMaxWidth().aspectRatio(screen.ratio).background(Color.Black),contentAlignment=Alignment.Center) {
         AndroidView(factory={ ctx -> SurfaceView(ctx).also { it.holder.addCallback(player) } },
             modifier=Modifier.aspectRatio(screen.ratio))
+        if(screen.message.isEmpty()) screen.tiles.forEach { tile ->
+            val state=pieces[tile.id]
+            val caption=when(state){
+                "min" -> "창이 최소화됐어요"
+                "closed" -> "창이 닫혔어요"
+                "hidden" -> "화면을 가렸어요."
+                "outside" -> "선택 영역이 창 밖에 있어요."
+                "failed" -> "화면을 가져오지 못했어요."
+                else -> ""
+            }
+            val color=when(tile.id) {
+                "A" -> Color(0xff0b5fbf)
+                "B" -> Color(0xffa3226b)
+                "C" -> Color(0xff007459)
+                else -> Color(0xff895000)
+            }
+            Box(Modifier.align(Alignment.TopStart).offset(maxWidth*tile.x,maxHeight*tile.y)
+                .size(maxWidth*tile.width,maxHeight*tile.height)
+                .background(if(caption.isEmpty()) Color.Transparent else Color(0xff10171b))) {
+                BasicText(tile.id,Modifier.align(Alignment.TopEnd).background(color).padding(horizontal=5.dp),
+                    style=TextStyle(color=Color.White,fontSize=12.sp))
+                if(caption.isNotEmpty()) BasicText(caption,Modifier.align(Alignment.Center),
+                    style=TextStyle(color=Color.White,fontSize=12.sp))
+            }
+        }
         if(screen.message.isNotEmpty()) Box(Modifier.fillMaxSize().background(Color.Black),contentAlignment=Alignment.Center) {
             BasicText(screen.message,style=TextStyle(color=Color.White,fontSize=14.sp))
         } else if(overlay) BasicText(screen.stats,Modifier.align(Alignment.BottomStart)
@@ -41,7 +69,7 @@ internal fun VideoPanel(link:Link,epoch:Long,overlay:Boolean) {
     }
 }
 
-private class Player(val link:Link,val epoch:Long,val display:(Display)->Unit): SurfaceHolder.Callback {
+private class Player(val link:Link,val epoch:Long,val aspect:Float,val display:(Display)->Unit): SurfaceHolder.Callback {
     private val handler=Handler(Looper.getMainLooper())
     @Volatile private var current: Run?=null
     override fun surfaceChanged(holder:SurfaceHolder,format:Int,w:Int,h:Int) {}
@@ -75,7 +103,7 @@ private class Player(val link:Link,val epoch:Long,val display:(Display)->Unit): 
                         ep.open(transport).use { tls ->
                             val channel=Channel(tls)
                             channel.send("hello","v" to 1,"channel" to "video","session" to ep.session,
-                                "epoch" to epoch,"low" to (attempt>=3))
+                                "epoch" to epoch,"aspect" to aspect,"low" to (attempt>=3))
                             val input=DataInputStream(tls.inputStream)
                             var best=Long.MAX_VALUE
                             var offset=0L
@@ -91,11 +119,26 @@ private class Player(val link:Link,val epoch:Long,val display:(Display)->Unit): 
                             require(header.getString("op")=="start" && header.getLong("epoch")==epoch)
                             val w=header.getInt("w")
                             val h=header.getInt("h")
-                            require((w==1280 && h==720)||(w==640 && h==360))
+                            require(w in 2..1280 && h in 2..1280 && minOf(w,h)<=720 && w%2==0 && h%2==0)
                             val sw=header.getInt("sw")
                             val sh=header.getInt("sh")
                             require(sw in 1..65536 && sh in 1..65536)
-                            decode(input,offset,w,h,sw.toFloat()/sh,attempt)
+                            val rows=header.optJSONArray("tiles")
+                            val count=rows?.length() ?: 0
+                            require(count in 0..4)
+                            val tiles=List(count){ i ->
+                                val item=rows!!.getJSONObject(i)
+                                val id=item.getString("id")
+                                require(id in listOf("A","B","C","D"))
+                                val rect=item.getJSONObject("rect")
+                                val x=rect.getInt("x")
+                                val y=rect.getInt("y")
+                                val tw=rect.getInt("w")
+                                val th=rect.getInt("h")
+                                require(x in 0 until w && y in 0 until h && tw in 1..w-x && th in 1..h-y)
+                                Tile(id,x.toFloat()/w,y.toFloat()/h,tw.toFloat()/w,th.toFloat()/h)
+                            }
+                            decode(input,offset,w,h,sw.toFloat()/sh,attempt,tiles)
                         }
                     }
                 } catch(e:Exception) {
@@ -110,7 +153,7 @@ private class Player(val link:Link,val epoch:Long,val display:(Display)->Unit): 
             update(Display(message="영상이 중지됐어요."),attempt)
         }
 
-        private fun decode(input:DataInputStream,offset:Long,w:Int,h:Int,ratio:Float,n:Int){
+        private fun decode(input:DataInputStream,offset:Long,w:Int,h:Int,ratio:Float,n:Int,tiles:List<Tile>){
             val codec=MediaCodec.createDecoderByType("video/avc")
             val pending=ConcurrentHashMap<Long,LongArray>()
             val samples=ArrayList<LongArray>()
@@ -124,7 +167,7 @@ private class Player(val link:Link,val epoch:Long,val display:(Display)->Unit): 
                     if(!active() || n!=attempt)return@setOnFrameRenderedListener
                     val f=pending.remove(pts) ?: return@setOnFrameRenderedListener
                     val rendered=time/1000
-                    if(!shown){shown=true;display(Display(ratio,""))}
+                    if(!shown){shown=true;display(Display(ratio,"",tiles=tiles))}
                     val correction=link.clockOffset ?: offset
                     samples.add(longArrayOf(f[1]-f[0],f[2]-f[1],f[3]-f[2],f[4]-f[3]-correction,
                         f[5]-f[4],rendered-f[5],rendered-f[0]-correction,f[6]))
@@ -138,7 +181,7 @@ private class Player(val link:Link,val epoch:Long,val display:(Display)->Unit): 
                         link.report=epoch to r
                         val caption="가져오기 %d · 압축 %d · 전송 %d · 표시 %d ms\n%dp · 초당 %d장 · %.2f Mbps"
                             .format((r[0]+r[1])/1000,r[2]/1000,r[3]/1000,(r[4]+r[5])/1000,h,r[8],r[9]/1000.0)
-                        display(Display(ratio,"",caption))
+                        display(Display(ratio,"",caption,tiles))
                         mark=rendered
                         samples.clear()
                     }

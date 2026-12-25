@@ -1,6 +1,6 @@
 #![windows_subsystem = "windows"]
 mod preview;
-use kkaepkit::platform::request;
+use kkaepkit::{layout::Area, platform::request};
 use serde_json::{Value, json};
 use slint::{ComponentHandle, ModelRc, SharedString};
 use std::{process::Command, time::Duration};
@@ -8,6 +8,7 @@ slint::slint! {
     #[edition = "1.19"]
     import { ScrollView, Palette } from "std-widgets.slint";
     export struct Device { id:string, name:string, online:bool, view:bool, input:bool }
+    export struct Part {id:string,title:string,source:string,shown:bool,sw:int,sh:int,cx:int,cy:int,cw:int,ch:int}
     export struct Choice {id:string,title:string,ready:bool}
     component Action inherits FocusScope {
         in property<string> label;
@@ -83,12 +84,16 @@ slint::slint! {
         property<bool> network:page==2;
         property<bool> choosing;
         in property<[Choice]> choices;
-        in property<string> target;
+        in property<[Part]> parts;
+        in property<Part> current;
+        in-out property<Part> crop;
+        out property<float> factor:min((root.width - 406px) / 1px / max(1,current.sw),220 / max(1,current.sh));
+        callback edit(int,int,int,bool);
         in property<string> message;
         in property<string> gpu;
         in property<string> stats;
-        in property<string> source-id;
-        out property<bool> show-preview: page==0 && !choosing && !modal && source-id!="";
+
+        out property<bool> show-preview: page==0 && !choosing && !modal;
         in property<string> delay;
         in property<string> quality;
         in property<float> capture-ms;
@@ -128,37 +133,97 @@ slint::slint! {
             }
             Text {x:20px;y:parent.height - 34px;color:root.muted;font-size:12px;text:"Built with Slint";}
         }
-        VerticalLayout {
+        if root.page==0: Rectangle {
+            x:158px;y:48px;width:parent.width - 158px;height:parent.height - 77px;
+            Rectangle {
+                x:0px;y:0px;width:200px;background:root.inset;
+                Rectangle {x:14px;y:16px;width:172px;height:190px;background:#0a0e10;border-radius:7px;
+                    if root.parts.length==0: Text {text:"미리보기";color:#b4c0c7;horizontal-alignment:center;}
+                }
+                for part[i] in root.parts: Rectangle {
+                    x:12px;y:218px + 39px * i;width:176px;height:34px;
+                    Action {x:0px;width:91px;min-width:0px;height:34px;label:part.id+"  "+(part.title==""?"빈 조각":part.title);
+                        primary:part.id==root.current.id;enabled:!root.modal;
+                        activate=>{root.command("select",part.id,0);root.choosing=false;}}
+                    Action {x:96px;width:46px;min-width:0px;height:34px;label:part.shown?"숨김":"표시";enabled:!root.modal;
+                        activate=>{root.command("toggle",part.id,0);}}
+                    Action {x:146px;width:30px;min-width:0px;height:34px;label:"↑";accessible-label:part.id+" 위로";enabled:!root.modal && i>0;
+                        activate=>{root.command("up",part.id,0);}}
+                }
+                Action {x:14px;y:220px + 39px * root.parts.length;width:172px;height:34px;
+                    label:root.parts.length==0?"＋ 첫 조각 추가":"＋ 조각 추가";
+                    enabled:!root.modal && root.parts.length<4;activate=>{root.command("add","",0);root.choosing=false;}}
+                if root.parts.length==4:Text{x:14px;y:416px;font-size:12px;color:root.muted;text:"최대 4개까지 둘 수 있어요.";}
+            }
+            Rectangle {
+                x:224px;y:16px;width:parent.width - 248px;height:parent.height - 28px;
+                Text {x:0px;y:6px;width:parent.width - 183px;overflow:elide;font-size:17px;font-weight:700;color:root.ink;
+                    text:root.current.id==""?"화면 조각":root.current.id+" · "+(root.current.title==""?"빈 조각":root.current.title);}
+                Action {x:parent.width - 178px;y:0px;width:80px;min-width:0px;height:32px;label:"창 전체";enabled:root.current.source!="" && !root.modal;
+                    activate=>{root.command("full",root.current.id,0);}}
+                Action {x:parent.width - 92px;y:0px;width:92px;min-width:0px;height:32px;label:"조각 지우기";enabled:root.current.id!="" && !root.modal;
+                    activate=>{root.command("remove",root.current.id,0);root.choosing=false;}}
+                Text {x:0px;y:37px;color:root.muted;font-size:12px;text:root.message;}
+                if !root.choosing:Rectangle {
+                    x:0px;y:60px;width:parent.width;height:220px;background:#10171b;clip:true;border-radius:7px;
+                    if root.current.source=="":Text{text:root.message;color:#eaf0f3;horizontal-alignment:center;wrap:word-wrap;}
+                    if root.current.source!="":Rectangle{
+                        x:(parent.width - self.width)/2;y:(parent.height - self.height)/2;
+                        width:root.current.sw * root.factor * 1px;height:root.current.sh * root.factor * 1px;
+                        Rectangle {x:root.crop.cx * root.factor * 1px;y:root.crop.cy * root.factor * 1px;
+                            width:root.crop.cw * root.factor * 1px;height:root.crop.ch * root.factor * 1px;
+                            border-width:3px;border-color:area-focus.has-focus?#ffffff:#74b7ff;
+                            for i in 4: Rectangle {width:12px;height:12px;background:#74b7ff;
+                                x:Math.mod(i,2)==0?0px:parent.width - self.width;y:i<2?0px:parent.height - self.height;}
+                        }
+                        area-focus:=FocusScope {
+                            enabled:!root.modal;accessible-role:groupbox;
+                            accessible-label:"휴대폰에 보낼 영역. 방향키로 이동, Shift와 방향키로 크기 조절";
+                            key-pressed(e)=>{
+                                if e.text==Key.LeftArrow {root.edit(3,-12,0,e.modifiers.shift);return accept;}
+                                if e.text==Key.RightArrow {root.edit(3,12,0,e.modifiers.shift);return accept;}
+                                if e.text==Key.UpArrow {root.edit(3,0,-12,e.modifiers.shift);return accept;}
+                                if e.text==Key.DownArrow {root.edit(3,0,12,e.modifiers.shift);return accept;}
+                                return reject;
+                            }
+                        }
+                        TouchArea {
+                            enabled:!root.modal;mouse-cursor:crosshair;
+                            pointer-event(e)=>{
+                                if e.kind==PointerEventKind.down && e.button==PointerEventButton.left{
+                                    area-focus.focus();root.edit(0,round(self.mouse-x / 1px / root.factor),round(self.mouse-y / 1px / root.factor),false);}
+                                if e.kind==PointerEventKind.up && e.button==PointerEventButton.left{root.edit(2,0,0,false);}
+                            }
+                            moved=>{if self.pressed {root.edit(1,round(self.mouse-x / 1px / root.factor),round(self.mouse-y / 1px / root.factor),false);}}
+                        }
+                    }
+                }
+                if root.choosing:ScrollView {
+                    x:0px;y:60px;width:parent.width;height:parent.height - 118px;
+                    VerticalLayout {spacing:7px;
+                        if root.choices.length==0:Text{text:"고를 수 있는 창이 없어요.";color:root.muted;}
+                        for item in root.choices: Action {height:40px;label:item.title;enabled:item.ready && !root.modal;
+                            activate=>{root.command("pick",item.id,0);root.choosing=false;}}
+                    }
+                }
+                if !root.choosing && root.current.source!="": Text{x:0px;y:296px;color:root.muted;font-size:13px;
+                    text:"위치 "+root.crop.cx+", "+root.crop.cy+"    크기 "+root.crop.cw+" × "+root.crop.ch;}
+                Action {x:0px;y:parent.height - 42px;width:114px;height:38px;primary:!root.choosing;enabled:!root.modal;
+                    label:root.choosing?"취소":"창 고르기";
+                    activate=>{root.choosing=!root.choosing;root.command(root.choosing?"windows":"dismiss","",0);}}
+            }
+        }
+        if root.page!=0: VerticalLayout {
             x:182px;y:68px;width:parent.width - 206px;height:parent.height - 117px;spacing:24px;
             HorizontalLayout {
                 height:36px;
                 Text {text:root.page==0?"화면 조각":root.network?"연결과 화질":"기기와 권한";color:root.ink;font-size:21px;font-weight:700;}
-                if root.page==0: Action {
-                    width:114px;label:root.choosing?"취소":"창 고르기";primary:!root.choosing;enabled:!root.modal;
-                    activate=>{root.choosing=!root.choosing;root.command(root.choosing?"windows":"dismiss","",0);}
-                }
                 if root.page==1: Action {
                     width:114px;label:root.opened?"취소":"＋ 휴대폰 추가";primary:!root.opened && root.devices.length==0;
                     enabled: !root.blocked && !root.modal && root.address!="";
                     activate=>{root.command(root.opened?"cancel":"open","",0);}
                 }
             }
-            if root.page==0 && !root.choosing: VerticalLayout {
-                alignment:start;spacing:16px;
-                if root.target!="": Rectangle {height:220px;background:#0a0e10;border-radius:7px;
-                    Text{text:root.show-preview?"":root.message;color:#eaf0f3;horizontal-alignment:center;vertical-alignment:center;}}
-                Rectangle {height:126px;border-radius:9px;background:root.inset;
-                    Text{x:18px;y:20px;width:parent.width - 36px;overflow:elide;text:root.target==""?"A · 창을 골라 주세요.":"A · "+root.target;color:root.ink;font-size:18px;font-weight:600;}
-                    Text{x:18px;y:62px;color:root.muted;text:root.message;}
-                    if root.target!="": Action {x:parent.width - 128px;y:76px;width:110px;height:34px;label:"조각 지우기";enabled:!root.modal;activate=>{root.command("pick","",0);}}
-                }
-            }
-            if root.page==0 && root.choosing: ScrollView {
-                VerticalLayout {spacing:9px;
-                    if root.choices.length==0:Text{text:"고를 수 있는 창이 없어요.";color:root.muted;}
-                    for item in root.choices:Action {height:42px;label:item.title;enabled:item.ready && !root.modal;
-                        activate=>{root.command("pick",item.id,0);root.choosing=false;}}
-            }}
             if root.opened && root.page==1: Rectangle {
                 height:104px; border-radius:9px;background:root.inset;
                 Text {x:16px;y:16px;color:root.muted;font-size:13px;text:root.network?"Wi-Fi · TLS 1.3":"같은 Wi-Fi의 휴대폰에서 아래 PC 주소를 입력하세요.";}
@@ -259,6 +324,86 @@ slint::slint! {
 fn text(v: &Value) -> SharedString {
     v.as_str().unwrap_or_default().into()
 }
+fn to_part(row: &Value) -> Part {
+    let n = |v: &Value| v.as_i64().unwrap_or(0) as i32;
+    let crop = &row["crop"];
+    Part {
+        id: text(&row["id"]),
+        source: text(&row["source"]),
+        title: text(&row["title"]),
+        shown: row["shown"] == true,
+        sw: n(&row["size"][0]),
+        sh: n(&row["size"][1]),
+        cx: n(&crop["x"]),
+        cy: n(&crop["y"]),
+        cw: n(&crop["w"]),
+        ch: n(&crop["h"]),
+    }
+}
+impl Part {
+    fn area(&self) -> Area {
+        Area {
+            x: self.cx,
+            y: self.cy,
+            w: self.cw,
+            h: self.ch,
+        }
+    }
+    fn with_area(mut self, r: Area) -> Self {
+        self.cx = r.x;
+        self.cy = r.y;
+        self.cw = r.w;
+        self.ch = r.h;
+        self
+    }
+}
+fn editor(ui: &Settings, tx: std::sync::mpsc::Sender<Value>) {
+    let weak = ui.as_weak();
+    let drag = std::cell::RefCell::new(None::<(Part, (i32, i32))>);
+    ui.on_edit(move |kind, x, y, shift| {
+        let Some(ui) = weak.upgrade() else { return };
+        let p = ui.get_current();
+        let size = (p.sw, p.sh);
+        if p.source.is_empty() || p.sw < 1 || p.sh < 1 {
+            return;
+        }
+        let area = match kind {
+            0 => {
+                *drag.borrow_mut() = Some((p, (x, y)));
+                return;
+            }
+            1 => {
+                if let Some((start, a)) = drag.borrow().as_ref()
+                    && start.source == p.source
+                    && start.id == p.id
+                    && (start.sw, start.sh) == size
+                {
+                    let r =
+                        start
+                            .area()
+                            .drag(size, *a, (x, y), (12. / ui.get_factor()).ceil() as i32);
+                    ui.set_crop(start.clone().with_area(r));
+                }
+                return;
+            }
+            2 => {
+                let Some((start, _)) = drag.take() else {
+                    return;
+                };
+                if p.source != start.source || p.id != start.id || size != (start.sw, start.sh) {
+                    return;
+                }
+                ui.get_crop().area()
+            }
+            _ => ui.get_crop().area().step(size, x, y, shift),
+        };
+        ui.set_crop(p.clone().with_area(area));
+        if area != p.area() {
+            let id = json!([p.id.as_str(), p.source.as_str(), size, area]).to_string();
+            let _ = tx.send(json!({"op":"crop","id":id,"v":1}));
+        }
+    });
+}
 fn refresh(ui: &Settings, v: &Value) {
     let video = &v["video"];
     ui.set_online(
@@ -266,16 +411,28 @@ fn refresh(ui: &Settings, v: &Value) {
             .as_array()
             .is_some_and(|rows| rows.iter().any(|d| d["online"] == true)),
     );
-    ui.set_target(text(&video["title"]));
-    ui.set_source_id(text(&video["source"]));
+    let rows = video["pieces"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+    let selected = rows
+        .iter()
+        .find(|row| row["id"] == video["selected"])
+        .unwrap_or(&Value::Null);
+    let part = to_part(selected);
+    if ui.get_current() != part {
+        ui.set_current(part.clone());
+        ui.set_crop(part);
+    }
+    ui.set_parts(ModelRc::new(slint::VecModel::from(
+        rows.iter().map(to_part).collect::<Vec<_>>(),
+    )));
     ui.set_message(
-        match video["status"].as_str() {
-            Some("ready") => "고른 창만 휴대폰에 보여요.",
+        match selected["status"].as_str() {
+            Some("ready") => "창을 따라가는 중",
             Some("min") => "창이 최소화됐어요",
-            Some("closed") => "창이 닫혔어요",
-            Some("locked" | "hidden") => "화면을 가렸어요.",
-            Some("unsupported") => "화면 압축을 시작하지 못했어요.",
-            _ => "창 고르기를 눌러 시작하세요.",
+            Some("closed") => "창이 닫혔어요. 다른 창을 골라 주세요.",
+            Some("outside") => "선택 영역이 창 밖에 있어요. 창 전체로 다시 지정하세요.",
+            Some("failed") => "화면을 가져오지 못했어요.",
+            Some("hidden") => "화면을 가렸어요.",
+            _ => "보여 줄 창을 골라 주세요",
         }
         .into(),
     );
@@ -376,6 +533,7 @@ fn main() -> Result<(), slint::PlatformError> {
     let ui = Settings::new()?;
     ui.set_status("엔진에 연결하는 중".into());
     let (tx, rx) = std::sync::mpsc::channel::<Value>();
+    editor(&ui, tx.clone());
     ui.on_command(move |op, id, mask| {
         if op == "copy" {
             if let Ok(ip) = id.parse::<std::net::Ipv4Addr>() {

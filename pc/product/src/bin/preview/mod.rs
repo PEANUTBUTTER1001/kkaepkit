@@ -31,12 +31,8 @@ impl Drop for Thumbnail {
     }
 }
 impl Thumbnail {
-    fn update(&mut self, ui: &Settings) {
-        let key = if ui.get_show_preview() {
-            ui.get_source_id().to_string()
-        } else {
-            String::new()
-        };
+    fn update(&mut self, p: &Part, src: Area, dst: [f32; 4], opacity: u8, scale: f32) {
+        let key = p.source.to_string();
         if key != self.source {
             *self = Self::default()
         }
@@ -67,24 +63,29 @@ impl Thumbnail {
                 *self = Self::default();
                 return;
             };
-            let scale = ui.window().scale_factor();
-            let width = ui.window().size().width as f32 - 206. * scale;
-            let height = 220. * scale;
-            if size.cx <= 0 || size.cy <= 0 || width <= 0. {
+            if p.sw < 1 || p.sh < 1 {
                 return;
             }
-            let ratio = (width / size.cx as f32).min(height / size.cy as f32);
-            let w = size.cx as f32 * ratio;
-            let h = size.cy as f32 * ratio;
-            let x = 182. * scale + (width - w) / 2.;
-            let y = 128. * scale + (height - h) / 2.;
+            let sx = size.cx as f32 / p.sw as f32;
+            let sy = size.cy as f32 / p.sh as f32;
+            let [x, y, w, h] = dst;
             let props = DWM_THUMBNAIL_PROPERTIES {
-                dwFlags: DWM_TNP_RECTDESTINATION | DWM_TNP_VISIBLE,
+                dwFlags: DWM_TNP_RECTDESTINATION
+                    | DWM_TNP_VISIBLE
+                    | DWM_TNP_RECTSOURCE
+                    | DWM_TNP_OPACITY,
+                opacity,
+                rcSource: RECT {
+                    left: (src.x as f32 * sx) as _,
+                    top: (src.y as f32 * sy) as _,
+                    right: ((src.x + src.w) as f32 * sx) as _,
+                    bottom: ((src.y + src.h) as f32 * sy) as _,
+                },
                 rcDestination: RECT {
-                    left: x as _,
-                    top: y as _,
-                    right: (x + w) as _,
-                    bottom: (y + h) as _,
+                    left: (x * scale).round() as _,
+                    top: (y * scale).round() as _,
+                    right: ((x + w) * scale).round() as _,
+                    bottom: ((y + h) * scale).round() as _,
                 },
                 fVisible: true.into(),
                 ..Default::default()
@@ -98,13 +99,65 @@ impl Thumbnail {
 pub fn start(ui: &Settings) -> slint::Timer {
     let weak = ui.as_weak();
     let timer = slint::Timer::default();
-    let mut thumb = Thumbnail::default();
+    let mut thumbs: [Thumbnail; 6] = Default::default();
     timer.start(
         slint::TimerMode::Repeated,
         Duration::from_millis(80),
         move || {
             if let Some(ui) = weak.upgrade() {
-                thumb.update(&ui)
+                use slint::Model;
+                if !ui.get_show_preview() {
+                    thumbs = Default::default();
+                    return;
+                }
+                let scale = ui.window().scale_factor();
+                let p = ui.get_crop();
+                let f = ui.get_factor();
+                let width = ui.window().size().width as f32 / scale - 406.;
+                let w = p.sw as f32 * f;
+                let h = p.sh as f32 * f;
+                let x = 382. + (width - w) / 2.;
+                let y = 124. + (220. - h) / 2.;
+                thumbs[0].update(&p, Area::full((p.sw, p.sh)), [x, y, w, h], 98, scale);
+                let a = p.area();
+                thumbs[1].update(
+                    &p,
+                    a,
+                    [
+                        x + a.x as f32 * f,
+                        y + a.y as f32 * f,
+                        a.w as f32 * f,
+                        a.h as f32 * f,
+                    ],
+                    155,
+                    scale,
+                );
+                let parts: Vec<_> = ui
+                    .get_parts()
+                    .iter()
+                    .filter(|q| q.shown && q.sw > 0)
+                    .collect();
+                let areas: Vec<_> = parts.iter().map(Part::area).collect();
+                let slots = kkaepkit::layout::layout(&areas, 172, 190, 4);
+                for (i, thumb) in thumbs[2..].iter_mut().enumerate() {
+                    if i < parts.len() {
+                        let slot = slots[i];
+                        thumb.update(
+                            &parts[i],
+                            areas[i],
+                            [
+                                172. + slot.x as f32,
+                                64. + slot.y as f32,
+                                slot.w as f32,
+                                slot.h as f32,
+                            ],
+                            255,
+                            scale,
+                        );
+                    } else {
+                        *thumb = Thumbnail::default();
+                    }
+                }
             }
         },
     );

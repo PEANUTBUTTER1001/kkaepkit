@@ -93,10 +93,66 @@ fn unlocked() -> bool {
             .eq_ignore_ascii_case("default")
     }
 }
+use crate::layout::{Area, layout};
+#[derive(Clone)]
+struct Piece {
+    id: char,
+    target: Option<Target>,
+    shown: bool,
+    closed: bool,
+    size: (i32, i32),
+    crop: Option<Area>,
+    failed: bool,
+}
+impl Piece {
+    fn empty(id: char) -> Self {
+        Self {
+            id,
+            target: None,
+            shown: true,
+            closed: false,
+            size: (0, 0),
+            crop: None,
+            failed: false,
+        }
+    }
+    fn area(&self) -> Option<Area> {
+        self.crop.unwrap_or(Area::full(self.size)).clip(self.size)
+    }
+    fn state(&self) -> &'static str {
+        if self.closed {
+            return "closed";
+        }
+        let Some(t) = &self.target else {
+            return "empty";
+        };
+        let status = t.status();
+        if status != "ready" {
+            return status;
+        }
+        if self.area().is_none() {
+            return "outside";
+        }
+        if self.failed {
+            return "failed";
+        }
+        "ready"
+    }
+    fn visible(&self) -> bool {
+        self.shown && (self.target.is_some() || self.closed)
+    }
+    fn local(&self) -> Value {
+        let status = self.state();
+        json!({"id":self.id,"shown":self.shown,"status":status,"title":self.target.as_ref().map(|t|&t.title),
+ "source":self.target.as_ref().filter(|t|t.status()=="ready").map(Target::id),
+ "size":self.size,"crop":self.area().unwrap_or(Area::full(self.size))})
+    }
+}
 #[derive(Default)]
 pub struct Video {
     choices: Vec<Target>,
-    target: Option<Target>,
+    pieces: Vec<Piece>,
+    selected: char,
     epoch: u64,
     pub session: String,
     pub overlay: bool,
@@ -104,7 +160,6 @@ pub struct Video {
     gpu: String,
     height: u32,
     error: bool,
-    closed: bool,
     report: Vec<u64>,
 }
 impl Video {
@@ -115,7 +170,24 @@ impl Video {
             let _ = stream.shutdown(Shutdown::Both);
         }
     }
+    fn changed(&mut self) {
+        self.error = false;
+        self.stop();
+    }
+    fn selected(&self) -> Option<usize> {
+        self.pieces.iter().position(|p| p.id == self.selected)
+    }
+    fn add(&mut self) {
+        if let Some(id) = "ABCD"
+            .chars()
+            .find(|id| !self.pieces.iter().any(|p| p.id == *id))
+        {
+            self.selected = id;
+            self.pieces.push(Piece::empty(id));
+        }
+    }
     pub fn command(&mut self, op: &str, key: &str) {
+        let idx = self.pieces.iter().position(|p| p.id.to_string() == key);
         match op {
             "windows" => {
                 self.choices.clear();
@@ -128,63 +200,143 @@ impl Video {
                     }
                 }
             }
-            "pick" if unlocked() || key.is_empty() => {
-                let target = self
+            "add" => self.add(),
+            "select" => {
+                if let Some(i) = idx {
+                    self.selected = self.pieces[i].id
+                }
+            }
+            "remove" => {
+                if let Some(i) = idx {
+                    self.pieces.remove(i);
+                    if self.selected.to_string() == key {
+                        self.selected = self.pieces.first().map_or(char::default(), |p| p.id)
+                    }
+                    self.changed()
+                }
+            }
+            "up" => {
+                if let Some(i) = idx.filter(|i| *i > 0) {
+                    self.pieces.swap(i - 1, i);
+                    self.changed()
+                }
+            }
+            "toggle" => {
+                if let Some(i) = idx {
+                    self.pieces[i].shown = !self.pieces[i].shown;
+                    self.changed()
+                }
+            }
+            "full" => {
+                if let Some(i) = idx {
+                    self.pieces[i].crop = None;
+                    self.changed()
+                }
+            }
+            "crop" => {
+                if let Ok((id, source, size, area)) =
+                    serde_json::from_str::<(char, String, (i32, i32), Area)>(key)
+                    && let Some(piece) = self.pieces.iter_mut().find(|p| p.id == id)
+                    && piece.size == size
+                    && area.clip(size) == Some(area)
+                    && piece
+                        .target
+                        .as_ref()
+                        .is_some_and(|t| t.id() == source && t.status() == "ready")
+                {
+                    piece.crop = Some(area);
+                    self.changed()
+                }
+            }
+            "pick" if unlocked() => {
+                if let Some(t) = self
                     .choices
                     .iter()
                     .find(|t| t.id() == key && t.status() == "ready")
-                    .cloned();
-                if target.is_some() || key.is_empty() {
-                    self.stop();
-                    self.target = target;
-                    self.closed = false;
-                    self.error = false;
-                    self.choices.clear();
+                    .cloned()
+                    && let Ok(size) = crate::capture::dimensions(t.hwnd())
+                {
+                    if self.pieces.is_empty() {
+                        self.add()
+                    }
+                    if let Some(i) = self.selected() {
+                        let id = self.selected;
+                        self.pieces[i] = Piece {
+                            target: Some(t),
+                            size,
+                            ..Piece::empty(id)
+                        };
+                        self.changed();
+                    }
                 }
+                self.choices.clear();
             }
             "overlay" => self.overlay = key == "on",
             "dismiss" => self.choices.clear(),
             _ => (),
         }
     }
+    fn active(&self) -> Vec<Piece> {
+        self.pieces
+            .iter()
+            .filter(|p| p.visible())
+            .cloned()
+            .collect()
+    }
     fn status(&self) -> &'static str {
         if !unlocked() {
             return "locked";
         }
-        if self.closed {
-            return "closed";
-        }
         if self.error {
             return "unsupported";
         }
-        self.target.as_ref().map(Target::status).unwrap_or("empty")
+        let mut fallback = "empty";
+        for p in self.pieces.iter().filter(|p| p.visible()) {
+            let status = p.state();
+            if matches!(status, "ready" | "failed") {
+                return "ready";
+            }
+            fallback = status
+        }
+        fallback
     }
-    // Never resume a closed source if Windows later reuses its HWND.
-    fn invalidate_closed(&mut self) {
-        if self.target.as_ref().is_some_and(|t| t.status() == "closed") {
-            self.stop();
-            self.target = None;
-            self.closed = true;
-            self.error = false;
+    fn update(&mut self) {
+        let mut resize = false;
+        for p in &mut self.pieces {
+            if let Some(t) = &p.target {
+                match t.status() {
+                    "closed" => {
+                        p.target = None;
+                        p.closed = true;
+                    }
+                    "ready" => {
+                        if let Ok(size) = crate::capture::dimensions(t.hwnd())
+                            && size != p.size
+                        {
+                            p.size = size;
+                            resize = true
+                        }
+                    }
+                    _ => (),
+                }
+            }
+        }
+        if resize {
+            self.changed()
         }
     }
     pub fn local(&mut self) -> Value {
-        self.invalidate_closed();
+        self.update();
         let choices: Vec<_> = self
             .choices
             .iter()
             .map(|t| json!({"id":t.id(),"title":t.title,"ready":t.status()=="ready"}))
             .collect();
-        let status = self.status();
-        let source = self
-            .target
-            .as_ref()
-            .filter(|_| status == "ready")
-            .map(Target::id);
-        json!({"source":source,"height":self.height,"choices":choices,"title":self.target.as_ref().map(|t|&t.title),"status":status,"gpu":self.gpu,"overlay":self.overlay,"report":self.report})
+        let parts: Vec<_> = self.pieces.iter().map(Piece::local).collect();
+        json!({"pieces":parts,"selected":self.selected.to_string(),"height":self.height,"choices":choices,"status":self.status(),"gpu":self.gpu,"overlay":self.overlay,"report":self.report})
     }
     pub fn remote(&mut self, mask: u8) -> Value {
-        self.invalidate_closed();
+        self.update();
         let status = if mask & 1 == 0 {
             "denied"
         } else {
@@ -193,8 +345,15 @@ impl Video {
         if status != "ready" && self.socket.is_some() {
             self.stop()
         }
-
-        json!({"status":status,"epoch":self.epoch,"overlay":self.overlay})
+        let states: Vec<_> = if mask & 1 == 0 || status == "locked" {
+            vec![]
+        } else {
+            self.active()
+                .iter()
+                .map(|p| json!({"id":p.id,"state":p.state()}))
+                .collect()
+        };
+        json!({"status":status,"epoch":self.epoch,"overlay":self.overlay,"pieces":states})
     }
     pub fn report(&mut self, ping: &Value) {
         if self.socket.is_some()
@@ -223,7 +382,7 @@ pub fn stream(
 ) -> Result<()> {
     let session = hello["session"].as_str().ok_or("session")?;
     let epoch = hello["epoch"].as_u64().ok_or("epoch")?;
-    let target = {
+    let pieces = {
         let mut st = s.lock().unwrap();
         if !permitted(&st, fp, session, epoch)
             || st.video.status() != "ready"
@@ -232,7 +391,7 @@ pub fn stream(
             return Err("video denied".into());
         }
         st.video.socket = Some(socket.try_clone()?);
-        st.video.target.clone().ok_or("target")?
+        st.video.active()
     };
     let valid = || {
         let st = s.lock().unwrap();
@@ -251,14 +410,29 @@ pub fn stream(
         if !valid() {
             return Ok(());
         }
-        let (w, h) = if hello["low"] == true {
-            (640, 360)
+        let ratio = hello["aspect"]
+            .as_f64()
+            .unwrap_or(1.)
+            .clamp(0.5625, 1.77778);
+        let side = if hello["low"] == true { 360u32 } else { 720u32 };
+        let (w, h) = if ratio >= 1. {
+            (((side as f64 * ratio) as u32) & !1, side)
         } else {
-            (1280, 720)
+            (side, ((side as f64 / ratio) as u32) & !1)
         };
+        let areas: Vec<_> = pieces
+            .iter()
+            .map(|p| p.area().unwrap_or(Area::full(p.size)))
+            .collect();
+        let slots = layout(&areas, w as _, h as _, 4);
+        let tiles: Vec<_> = pieces
+            .iter()
+            .zip(&slots)
+            .map(|(p, rect)| json!({"id":p.id,"rect":rect}))
+            .collect();
         let mut initialized = false;
         let result = with_encoder(|activation| {
-            let cap = Capture::start(target.hwnd(), w, h)?;
+            let mut cap = Capture::start(w, h)?;
             let enc = Encoder::new(activation, &cap.device, w, h)?;
             let gpu = cap.gpu().unwrap_or_else(|_| "GPU".into());
             {
@@ -270,12 +444,12 @@ pub fn stream(
                 st.video.height = h;
             }
             initialized = true;
-            let (sw, sh) = cap.aspect();
+
             write(
                 c,
-                &json!({"op":"start","w":w,"h":h,"sw":sw,"sh":sh,"epoch":epoch}),
+                &json!({"op":"start","w":w,"h":h,"sw":w,"sh":h,"tiles":tiles,"epoch":epoch}),
             )?;
-            encode(c, &cap, &enc, epoch, valid)
+            encode(c, &mut cap, &enc, epoch, valid, &pieces, &slots, s)
         });
         if !initialized && result.is_err() && valid() {
             let mut st = s.lock().unwrap();
@@ -336,16 +510,17 @@ fn with_encoder(run: impl FnOnce(&IMFActivate) -> Result<()>) -> Result<()> {
 }
 fn encode(
     out: &mut impl Write,
-    cap: &Capture,
+    cap: &mut Capture,
     enc: &Encoder,
     epoch: u64,
     valid: impl Fn() -> bool,
+    pieces: &[Piece],
+    slots: &[Area],
+    shared: &Shared,
 ) -> Result<()> {
     let mut index = 0u32;
     let mut due = Instant::now();
     let mut times = std::collections::BTreeMap::new();
-    let mut last = None;
-    let mut last_capture = Instant::now();
     while valid() {
         let ev = enc.next()?;
         if ev == METransformNeedInput {
@@ -354,31 +529,55 @@ fn encode(
             if !valid() {
                 break;
             }
-            let mut source = now();
-            if let Some(frame) = cap.frame()? {
-                source = (frame.SystemRelativeTime()?.duration / 10).max(0) as u64;
-                last_capture = Instant::now();
-                last = Some(frame);
-            }
-            if last_capture.elapsed() > Duration::from_secs(2) {
-                return Err("capture timeout".into());
-            }
-            while last.is_none() {
-                if !valid() {
-                    return Ok(());
+            let closed: Vec<_> = shared
+                .lock()
+                .unwrap()
+                .video
+                .pieces
+                .iter()
+                .filter(|p| p.closed)
+                .map(|p| p.id)
+                .collect();
+            let mut handles = Vec::new();
+            for piece in pieces {
+                if closed.contains(&piece.id) {
+                    continue;
                 }
-                if last_capture.elapsed() > Duration::from_secs(2) {
-                    return Err("no first frame".into());
-                }
-                std::thread::sleep(Duration::from_millis(3));
-                last = cap.frame()?;
-                if let Some(frame) = &last {
-                    source = (frame.SystemRelativeTime()?.duration / 10).max(0) as u64;
+                if let Some(t) = &piece.target
+                    && t.status() == "ready"
+                    && !handles.contains(&t.handle)
+                {
+                    handles.push(t.handle)
                 }
             }
-            let frame = last.as_ref().unwrap();
+            let source = cap.refresh(&handles);
             let start = now();
-            let texture = cap.convert(frame)?;
+            cap.clear();
+            let mut failures = Vec::new();
+            for (piece, dst) in pieces.iter().zip(slots) {
+                if closed.contains(&piece.id) {
+                    continue;
+                }
+                let Some(t) = &piece.target else { continue };
+                if t.status() != "ready" {
+                    continue;
+                }
+                if let Some(src) = piece.area()
+                    && cap.draw(t.handle, src, *dst).is_err()
+                {
+                    failures.push(piece.id)
+                }
+            }
+            {
+                let mut st = shared.lock().unwrap();
+                if st.video.epoch != epoch {
+                    break;
+                }
+                for p in &mut st.video.pieces {
+                    p.failed = failures.contains(&p.id);
+                }
+            }
+            let texture = cap.convert()?;
             let converted = now();
             enc.input(&texture, index)?;
             times.insert(index as usize, [source, start, converted]);
@@ -425,29 +624,33 @@ mod tests {
         });
         assert_eq!(
             v.remote(0),
-            json!({"epoch":0,"status":"denied","overlay":false})
+            json!({"epoch":0,"status":"denied","overlay":false,"pieces":[]})
         );
         v.command("pick", "unlisted");
-        assert!(v.target.is_none());
+        assert!(v.pieces.is_empty());
         v.command("dismiss", "");
         assert!(v.choices.is_empty());
     }
     #[test]
     fn closed_target_requires_new_selection() {
-        let mut v = Video {
-            target: Some(Target {
-                handle: 0,
-                thread: 1,
-                pid: 1,
-                title: "test".into(),
-            }),
-            ..Default::default()
-        };
-        v.invalidate_closed();
-        assert!(v.target.is_none() && v.closed);
-        assert_eq!(v.epoch, 1);
-        v.command("pick", "");
-        assert!(!v.closed);
+        let mut v = Video::default();
+        for _ in 0..5 {
+            v.add()
+        }
+        assert_eq!(v.pieces.len(), 4);
+        v.pieces[0].target = Some(Target {
+            handle: 0,
+            thread: 1,
+            pid: 1,
+            title: "test".into(),
+        });
+        v.update();
+        assert!(v.pieces[0].closed && v.pieces[0].target.is_none());
+        v.command("up", "B");
+        assert_eq!(v.pieces[0].id, 'B');
+        v.command("remove", "A");
+        v.add();
+        assert_eq!(v.selected, 'A');
     }
     #[test]
     fn stop_shuts_down_video_and_discards_stale_reports() {
