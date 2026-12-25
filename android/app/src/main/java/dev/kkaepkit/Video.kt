@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
@@ -28,15 +29,13 @@ private data class Tile(val id:String,val x:Float,val y:Float,val width:Float,va
 private data class Display(val ratio:Float=0.9f, val message:String="영상을 시작하고 있어요.",val stats:String="",val tiles:List<Tile> = emptyList())
 
 @Composable
-internal fun VideoPanel(link:Link,epoch:Long,overlay:Boolean,pieces:Map<String,String>) {
+internal fun VideoPanel(link:Link,epoch:Long,overlay:Boolean,pieces:Map<String,String>,aspect:Float) {
     var screen by remember { mutableStateOf(Display()) }
-    val width=androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp-44
-    val aspect=(width/360f).coerceIn(0.5625f,1.7777f)
     val player=remember(aspect) { Player(link,epoch,aspect){ screen=it } }
     DisposableEffect(player) { onDispose { player.stop() } }
-    BoxWithConstraints(Modifier.fillMaxWidth().aspectRatio(screen.ratio).background(Color.Black),contentAlignment=Alignment.Center) {
+    BoxWithConstraints(Modifier.aspectRatio(screen.ratio).background(Color.Black),contentAlignment=Alignment.Center) {
         AndroidView(factory={ ctx -> SurfaceView(ctx).also { it.holder.addCallback(player) } },
-            modifier=Modifier.aspectRatio(screen.ratio))
+            modifier=Modifier.clipToBounds().aspectRatio(screen.ratio))
         if(screen.message.isEmpty()) screen.tiles.forEach { tile ->
             val state=pieces[tile.id]
             val caption=when(state){

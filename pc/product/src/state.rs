@@ -54,6 +54,7 @@ pub struct Pending {
 pub struct State {
     pub video: video::Video,
     pub deck: deck::Deck,
+    pub(crate) profile: profile::Profile,
     registry: Registry,
     pub pending: Option<Pending>,
     until: Option<Instant>,
@@ -83,10 +84,13 @@ impl State {
                 ..Default::default()
             }
         };
+        let profile = profile::Profile::load(&root().join("layouts.dat"));
+        let (video, deck) = profile.start();
         Ok(Self {
             registry,
-            deck: deck::Deck::load(&root().join("buttons.json")),
-            video: Default::default(),
+            profile,
+            video,
+            deck,
             pending: None,
             until: None,
             blocked: None,
@@ -159,10 +163,13 @@ impl State {
         }
         let key = v["id"].as_str().unwrap_or_default();
         let mask = v["mask"].as_u64().filter(|&x| x <= 3).map(|x| x as u8);
-        self.video
-            .command(v["op"].as_str().unwrap_or_default(), key);
+        self.profile.change(
+            &root().join("layouts.dat"),
+            &mut self.video,
+            &mut self.deck,
+            v,
+        );
         match v["op"].as_str() {
-            Some(op @ ("deck.save" | "deck.remove")) => self.deck.edit(op, v, &self.video),
             Some("open") if !self.cooldown() && self.pending.is_none() => {
                 self.until = Some(Instant::now() + Duration::from_secs(600));
                 self.error.clear();
@@ -214,7 +221,7 @@ impl State {
             .pending
             .as_ref()
             .map(|p| json!({"id":p.id,"code":p.code,"name":p.name,"confirmed":p.confirmed}));
-        json!({"deck":self.deck.snapshot(true),"video":self.video.local(),"v":1,"address":self.address,"open":self.open(),"blocked":self.cooldown(),"devices":devices,"pending":pending,"error":self.error})
+        json!({"profile":self.profile.local(),"deck":self.deck.snapshot(true),"video":self.video.local(),"v":1,"address":self.address,"open":self.open(),"blocked":self.cooldown(),"devices":devices,"pending":pending,"error":self.error})
     }
 }
 
@@ -225,6 +232,7 @@ mod tests {
         State {
             registry: Registry::default(),
             deck: Default::default(),
+            profile: Default::default(),
             video: Default::default(),
             pending: None,
             until: None,

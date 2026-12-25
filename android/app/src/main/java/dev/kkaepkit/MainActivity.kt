@@ -87,7 +87,9 @@ class MainActivity: ComponentActivity() {
             }
             val current=screen
             BackHandler(current.stage!="address") { cancel() }
-            Column(Modifier.fillMaxSize().background(bg).systemBarsPadding().imePadding()
+            if(current.stage=="online"){
+                link?.let { Hybrid(it,current,inForeground,address,ink,bg,secondary,line,bad){cancel()} }
+            } else Column(Modifier.fillMaxSize().background(bg).systemBarsPadding().imePadding()
                 .verticalScroll(rememberScrollState()).padding(horizontal=22.dp,vertical=26.dp),
                 verticalArrangement=Arrangement.spacedBy(20.dp)) {
                 when(current.stage) {
@@ -105,32 +107,6 @@ class MainActivity: ComponentActivity() {
                             }
                             action("숫자가 달라요"){cancel()}
                         }
-                    }
-                    "online" -> {
-                        if (inForeground && current.video=="ready") {
-                            link?.let { active -> key(active,current.epoch) { VideoPanel(active,current.epoch,current.overlay,current.pieces) } }
-                        } else label(when(current.video){
-                            "denied" -> "화면 보기 권한이 없어요."
-                            "min" -> "창이 최소화됐어요"
-                            "closed" -> "창이 닫혔어요. PC에서 다른 창을 골라 주세요."
-                            "outside" -> "선택 영역이 창 밖에 있어요."
-                            "locked","hidden" -> "화면을 가렸어요."
-                            "unsupported" -> "PC에서 화면 압축을 시작하지 못했어요."
-                            else -> "PC의 화면 조각에서 창 고르기를 눌러 주세요."
-                        },16f,secondary)
-                        if(current.mask and 2==0) {
-                            label("이 휴대폰은 조작이 꺼져 있어요. PC의 기기와 권한에서 허용해 주세요.",13f,bad)
-                        } else if(inForeground && current.revision!=0L){
-                            key(current.revision) {
-                                ButtonDeck(current,ink,bg){ i -> link?.tap(current.revision,i)==true }
-                            }
-                        } else if(inForeground) label("PC 잠금을 해제해 주세요.")
-                        title("연결됨")
-                        label(address,18f)
-                        for((i,name) in listOf("화면 보기","조작").withIndex()) {
-                            label(name + if (current.mask and (1 shl i)!=0) " · 허용" else " · 권한 없음")
-                        }
-                        action("연결 끊기"){cancel()}
                     }
                     "forget" -> {
                         title("PC 등록을 지울까요?")

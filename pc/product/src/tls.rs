@@ -255,7 +255,7 @@ fn session(
     let mut history = deck::History::default();
     let mut result = Value::Null;
     loop {
-        let (mask, video, buttons) = {
+        let (mask, video, ratio, buttons) = {
             let mut state = s.lock().unwrap();
             let mask = state.device(&fp).ok_or("revoked")?.mask;
             if first {
@@ -265,6 +265,7 @@ fn session(
             (
                 mask,
                 state.video.remote(mask),
+                state.profile.ratio(),
                 if mask & 2 != 0 && video::unlocked() {
                     state.deck.snapshot(false)
                 } else {
@@ -274,7 +275,7 @@ fn session(
         };
         write(
             c,
-            &json!({"op":"snapshot","v":VERSION,"session":session,"mask":mask,"deck":buttons,"result":result,"video":video,"clock":capture::now()}),
+            &json!({"op":"snapshot","v":VERSION,"session":session,"mask":mask,"deck":buttons,"ratio":ratio,"result":result,"video":video,"clock":capture::now()}),
         )?;
         first = false;
         let ping = message(c)?;
@@ -282,7 +283,28 @@ fn session(
             return Err("heartbeat".into());
         }
         result = Value::Null;
-        if ping["op"] == "command" {
+        if ping["op"] == "ratio" {
+            let mut state = s.lock().unwrap();
+            let allowed = state.device(&fp).ok_or("revoked")?.permits("view") && video::unlocked();
+            let applied = allowed
+                && ping["epoch"] == state.video.epoch()
+                && ping["previous"] == state.profile.ratio()
+                && {
+                    let crate::state::State {
+                        profile,
+                        video,
+                        deck,
+                        ..
+                    } = &mut *state;
+                    profile.change(
+                        &root().join("layouts.dat"),
+                        video,
+                        deck,
+                        &json!({"op":"ratio","mask":ping["ratio"]}),
+                    )
+                };
+            result = json!({"applied":applied});
+        } else if ping["op"] == "command" {
             let st = s.lock().unwrap();
             let allowed = st.device(&fp).ok_or("revoked")?.permits("input");
             let (status, message) = st.deck.run(&ping, allowed, &mut history);

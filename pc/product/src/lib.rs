@@ -10,6 +10,7 @@ use std::{
 
 pub mod deck;
 pub mod platform;
+mod profile;
 pub mod state;
 pub mod tls;
 

@@ -94,20 +94,93 @@ pub(crate) fn unlocked() -> bool {
     }
 }
 use crate::layout::{Area, layout};
-#[derive(Clone)]
+use serde::{Deserialize, Serialize};
+
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq)]
+struct Identity {
+    executable: String,
+    class: String,
+    title: String,
+}
+impl Target {
+    fn identity(&self) -> Option<Identity> {
+        use windows::{Win32::System::Threading::*, core::PWSTR};
+        unsafe {
+            let mut text = [0u16; 200];
+            let n = GetWindowTextW(self.hwnd(), &mut text) as usize;
+            if n == 0 || n >= text.len() - 1 || String::from_utf16(&text[..n]).ok()? != self.title {
+                return None;
+            }
+            let mut class = [0u16; 257];
+            let len = GetClassNameW(self.hwnd(), &mut class) as usize;
+            if len == 0 || len >= 256 {
+                return None;
+            }
+            let mut path = vec![0u16; 32768];
+            let mut count = path.len() as u32;
+            let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, self.pid).ok()?;
+            let result = QueryFullProcessImageNameW(
+                handle,
+                PROCESS_NAME_FORMAT(0),
+                PWSTR(path.as_mut_ptr()),
+                &mut count,
+            );
+            let _ = CloseHandle(handle);
+            result.ok()?;
+            Some(Identity {
+                executable: String::from_utf16(&path[..count as usize]).ok()?,
+                class: String::from_utf16(&class[..len]).ok()?,
+                title: self.title.clone(),
+            })
+        }
+    }
+}
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub(crate) struct Arrangement {
+    pieces: Vec<Piece>,
+    selected: char,
+}
+impl Arrangement {
+    pub fn count(&self) -> usize {
+        self.pieces
+            .iter()
+            .filter(|p| p.identity.is_some() || p.closed)
+            .count()
+    }
+    pub fn valid(&self) -> bool {
+        self.pieces.len() <= 4
+            && self.pieces.iter().enumerate().all(|(i, p)| {
+                "ABCD".contains(p.id)
+                    && !self.pieces[..i].iter().any(|q| q.id == p.id)
+                    && p.size.0 >= 0
+                    && p.size.1 >= 0
+                    && p.crop
+                        .is_none_or(|r| r.clip((i32::MAX, i32::MAX)) == Some(r))
+            })
+    }
+}
+fn unique<T>(mut candidates: impl Iterator<Item = T>) -> Option<T> {
+    let one = candidates.next()?;
+    candidates.next().is_none().then_some(one)
+}
+#[derive(Clone, Serialize, Deserialize)]
 struct Piece {
+    identity: Option<Identity>,
     id: char,
+    #[serde(skip)]
     target: Option<Target>,
     shown: bool,
     closed: bool,
     size: (i32, i32),
     crop: Option<Area>,
+    #[serde(skip)]
     failed: bool,
 }
 impl Piece {
     fn empty(id: char) -> Self {
         Self {
             id,
+            identity: None,
             target: None,
             shown: true,
             closed: false,
@@ -163,6 +236,61 @@ pub struct Video {
     report: Vec<u64>,
 }
 impl Video {
+    pub(crate) fn arrangement(&self) -> Arrangement {
+        Arrangement {
+            pieces: self.pieces.clone(),
+            selected: self.selected,
+        }
+    }
+    pub(crate) fn apply(&mut self, a: Arrangement) {
+        self.changed();
+        self.pieces = a.pieces;
+        self.selected = a.selected;
+        self.choices.clear();
+    }
+    pub(crate) fn restore(&mut self, mut a: Arrangement) {
+        let mut choices = Vec::<Target>::new();
+        let complete = unlocked()
+            && unsafe {
+                EnumWindows(Some(collect), LPARAM(&mut choices as *mut _ as isize)).is_ok()
+            }
+            && choices.len() < 128;
+        for p in &mut a.pieces {
+            p.target = None;
+            p.failed = false;
+            let Some(ref key) = p.identity else {
+                p.closed = p.size.0 > 0;
+                continue;
+            };
+            p.closed = true;
+            if !complete {
+                continue;
+            }
+            // Any unreadable same-title candidate makes a match uncertain.
+            let mut matches = Vec::new();
+            let mut uncertain = false;
+            for t in choices.iter().filter(|t| t.title == key.title) {
+                match t.identity() {
+                    Some(id) if &id == key => matches.push(t),
+                    None => uncertain = true,
+                    _ => (),
+                }
+            }
+            if !uncertain
+                && let Some(t) = unique(matches.into_iter())
+                && matches!(t.status(), "ready" | "min")
+                && t.identity().as_ref() == Some(key)
+            {
+                p.target = Some(t.clone());
+                p.closed = false;
+            }
+        }
+        self.apply(a);
+        self.update();
+    }
+    pub(crate) fn epoch(&self) -> u64 {
+        self.epoch
+    }
     pub fn stop(&mut self) {
         self.epoch += 1;
         self.report.clear();
@@ -268,6 +396,7 @@ impl Video {
                     if let Some(i) = self.selected() {
                         let id = self.selected;
                         self.pieces[i] = Piece {
+                            identity: t.identity(),
                             target: Some(t),
                             size,
                             ..Piece::empty(id)
@@ -621,6 +750,21 @@ fn encode(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn ambiguous_or_missing_target_stays_unbound() {
+        assert_eq!(unique([1, 2].into_iter()), None);
+        assert_eq!(unique([1].into_iter()), Some(1));
+        assert_eq!(unique(std::iter::empty::<i32>()), None);
+        let mut p = Piece::empty('A');
+        p.target = Some(Target {
+            handle: 555,
+            pid: 42,
+            thread: 3,
+            title: "hidden title".into(),
+        });
+        let json = serde_json::to_string(&p).unwrap();
+        assert!(!json.contains("hidden title") && !json.contains("555"));
+    }
     #[test]
     fn remote_snapshot_never_includes_local_titles_or_handles() {
         let mut v = Video::default();

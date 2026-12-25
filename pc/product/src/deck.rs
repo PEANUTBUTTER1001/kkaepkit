@@ -1,5 +1,7 @@
+#[cfg(test)]
+use crate::platform;
 use crate::{
-    Result, platform, root,
+    Result,
     video::{Target, unlocked},
 };
 use serde::{Deserialize, Serialize};
@@ -122,17 +124,41 @@ impl Button {
     }
 }
 impl Deck {
+    pub(crate) fn valid(&self) -> bool {
+        self.schema == 1
+            && (1..=i32::MAX as u32).contains(&self.revision)
+            && self.items.len() <= 64
+            && self.items.iter().all(Button::valid)
+    }
+    pub(crate) fn clear_buttons(&mut self) {
+        self.items.clear()
+    }
+    pub(crate) fn revision(&self) -> u32 {
+        self.revision
+    }
+    pub(crate) fn detached(&self, revision: u32) -> Self {
+        let mut d = self.clone();
+        d.revision = revision;
+        d.notice.clear();
+        for b in &mut d.items {
+            b.target = None;
+        }
+        d
+    }
+    pub(crate) fn migrate(path: &Path) -> Result<Self> {
+        if !path.exists() && !path.with_extension("bak").exists() {
+            return Ok(Self::default());
+        }
+        Self::decode(path).or_else(|_| Self::decode(&path.with_extension("bak")))
+    }
     fn decode(path: &Path) -> Result<Self> {
         let d: Self = serde_json::from_slice(&std::fs::read(path)?)?;
-        if d.schema != 1
-            || !(1..=i32::MAX as u32).contains(&d.revision)
-            || d.items.len() > 64
-            || !d.items.iter().all(Button::valid)
-        {
+        if !d.valid() {
             return Err("invalid buttons".into());
         }
         Ok(d)
     }
+    #[cfg(test)]
     pub fn load(path: &Path) -> Self {
         if !path.exists() && !path.with_extension("bak").exists() {
             return Self::default();
@@ -151,6 +177,7 @@ impl Deck {
             d
         })
     }
+    #[cfg(test)]
     fn store(&self, path: &Path) -> Result<()> {
         if let Ok(old) = Self::decode(path) {
             platform::save(&path.with_extension("bak"), &serde_json::to_vec(&old)?)?
@@ -194,8 +221,6 @@ impl Deck {
                 return Err("버튼을 다시 선택해 주세요.".into());
             }
             next.revision = next.revision.checked_add(1).ok_or("revision")?;
-            next.store(&root().join("buttons.json"))
-                .map_err(|_| "버튼을 저장하지 못했어요.")?;
             next.notice = "저장했어요.".into();
             *self = next;
             Ok(())

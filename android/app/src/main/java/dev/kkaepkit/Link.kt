@@ -89,7 +89,8 @@ internal class Channel(socket: SSLSocket) {
 }
 
 data class Screen(val stage: String, val code: String = "", val mask: Int = 0, val message: String = "", val video: String = "", val epoch:Long = 0, val overlay:Boolean=false, val pieces:Map<String,String> = emptyMap(),
-    val buttons:List<Shortcut> = emptyList(), val revision:Long=0, val feedback:String="")
+    val buttons:List<Shortcut> = emptyList(), val revision:Long=0, val feedback:String="",
+    val ratio:Int=42, val splitError:Boolean=false)
 
 internal fun validPcAddress(address:String):Boolean {
     val parts=address.split('.')
@@ -105,8 +106,12 @@ class Link(private val context: Context, private val show: (Screen)->Unit) {
     @Volatile internal var clockOffset:Long?=null
     @Volatile internal var report: Pair<Long,LongArray>? = null
     internal fun endpoint(epoch:Long) = endpoint?.takeIf { it.epoch==epoch && !cancelled }
-    private data class Tap(val revision:Long,val index:Int,val time:Long=System.nanoTime()/1000)
-    private val taps=java.util.concurrent.ArrayBlockingQueue<Tap>(8)
+    private sealed interface Request
+    private data class Tap(val revision:Long,val index:Int,val time:Long=System.nanoTime()/1000):Request
+    private data class Split(val epoch:Long,val previous:Int,val percent:Int):Request
+    private val taps=java.util.concurrent.ArrayBlockingQueue<Request>(8)
+    fun resize(epoch:Long,previous:Int,percent:Int)=
+        !cancelled && percent in 25..75 && taps.offer(Split(epoch,previous,percent))
     fun tap(revision:Long,index:Int):Boolean = !cancelled && taps.offer(Tap(revision,index))
     fun clearTaps(){ taps.clear() }
     fun stop() {
@@ -224,6 +229,9 @@ class Link(private val context: Context, private val show: (Screen)->Unit) {
                                 states[piece.getString("id")]=piece.getString("state")
                             }
                         }
+                        val ratio=response.optInt("ratio",42)
+                        require(ratio in 25..75)
+                        val splitError=response.optJSONObject("result")?.optBoolean("applied",true)==false
                         val deck=response.optJSONObject("deck")
                         val buttons=deck?.let { shortcuts(it.getJSONArray("items")) }.orEmpty()
                         val revision=deck?.getLong("revision") ?: 0L
@@ -239,10 +247,17 @@ class Link(private val context: Context, private val show: (Screen)->Unit) {
                             }
                         }
                         show(Screen("online",mask=mask,video=state,epoch=epoch,
-                            buttons=buttons,revision=revision,feedback=if(System.nanoTime()<until)feedback else "",
+                            buttons=buttons,revision=revision,ratio=ratio,splitError=splitError,feedback=if(System.nanoTime()<until)feedback else "",
                             overlay=video?.optBoolean("overlay")==true,pieces=states))
-                        val tap=taps.poll(1000,java.util.concurrent.TimeUnit.MILLISECONDS)
+                        val request=taps.poll(1000,java.util.concurrent.TimeUnit.MILLISECONDS)
                         if(cancelled)break
+                        if(request is Split){
+                            channel.send("ratio","session" to session,"epoch" to request.epoch,
+                                "previous" to request.previous,"ratio" to request.percent)
+                            response=channel.read()
+                            continue
+                        }
+                        val tap=request as? Tap
                         if(tap!=null && (tap.revision!=revision || System.nanoTime()/1000-tap.time>=250000)){
                             feedback="오래된 입력을 취소했어요."
                             until=System.nanoTime()+1_800_000_000L
