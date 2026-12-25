@@ -2313,6 +2313,7 @@ dependencies = [
  "serde",
  "serde_json",
  "slint",
+ "toml",
  "windows 0.101.0",
 ]
 
