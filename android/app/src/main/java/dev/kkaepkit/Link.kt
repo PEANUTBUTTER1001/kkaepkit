@@ -91,6 +91,11 @@ internal class Channel(socket: SSLSocket) {
 data class Screen(val stage: String, val code: String = "", val mask: Int = 0, val message: String = "", val video: String = "", val epoch:Long = 0, val overlay:Boolean=false, val pieces:Map<String,String> = emptyMap(),
     val buttons:List<Shortcut> = emptyList(), val revision:Long=0, val feedback:String="")
 
+internal fun validPcAddress(address:String):Boolean {
+    val parts=address.split('.')
+    return parts.size==4 && parts.all { it.toIntOrNull() in 0..255 && it.toIntOrNull().toString()==it }
+}
+
 class Link(private val context: Context, private val show: (Screen)->Unit) {
     @Volatile private var transport: Socket? = null
     @Volatile private var cancelled = false
@@ -122,12 +127,20 @@ class Link(private val context: Context, private val show: (Screen)->Unit) {
             file.finishWrite(out)
         } catch (e: Exception) { file.failWrite(out); throw e }
     }
+    internal fun savedAddresses():List<String> {
+        val pins=load()
+        return pins.keys().asSequence().filter { address ->
+            validPcAddress(address) &&
+                pins.optString(address).matches(Regex("[0-9a-f]{64}"))
+        }.sorted().toList()
+    }
+
     fun forget(address: String) {
         val pins = load()
         pins.remove(address)
         save(pins)
     }
-    fun connect(address: String) {
+    fun connect(address: String, savedOnly:Boolean=false) {
         var online = false
         var pending=false
         try {
@@ -140,6 +153,7 @@ class Link(private val context: Context, private val show: (Screen)->Unit) {
             }
             val pins = load()
             val pin = if(pins.has(address)) pins.getString(address) else null
+            check(!savedOnly || pin!=null) { "저장한 PC 등록을 확인해 주세요." }
             val identity = Identity()
             val tls = SSLContext.getInstance("TLSv1.3")
             tls.init(arrayOf(identity), arrayOf(Peer(pin)), SecureRandom())

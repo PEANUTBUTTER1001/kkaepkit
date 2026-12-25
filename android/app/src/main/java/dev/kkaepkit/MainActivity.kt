@@ -22,6 +22,8 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.*
 import kotlin.concurrent.thread
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 class MainActivity: ComponentActivity() {
     private var link: Link? = null
@@ -38,11 +40,10 @@ class MainActivity: ComponentActivity() {
     }
     override fun onDestroy() { cancel(); super.onDestroy() }
 
-    private fun connect() {
+    private fun connect(saved:String?=null) {
+        if(saved!=null) address=saved
         val host = address.trim()
-        if (host.split('.').size!=4 || host.split('.').any {
-            it.toIntOrNull() !in 0..255 || it.toIntOrNull().toString()!=it
-        }) {
+        if (!validPcAddress(host)) {
             screen=Screen("error",message="PC 주소를 확인해 주세요.")
             return
         }
@@ -53,7 +54,7 @@ class MainActivity: ComponentActivity() {
         }
         link=current
         screen=Screen("busy")
-        thread { current.connect(host) }
+        thread { current.connect(host,savedOnly=saved!=null) }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -144,6 +145,31 @@ class MainActivity: ComponentActivity() {
                     }
                     else -> {
                         title("어느 PC에\n연결할까요?")
+                        if(current.stage!="busy"){
+                            val saved by produceState<List<String>?>(emptyList(),current.stage){
+                                value=withContext(Dispatchers.IO){
+                                    runCatching { Link(applicationContext){}.savedAddresses() }.getOrNull()
+                                }
+                            }
+                            if(saved==null) label("저장한 PC 정보를 읽지 못했어요.",13f,bad)
+                            if(!saved.isNullOrEmpty()) Column(verticalArrangement=Arrangement.spacedBy(8.dp)){
+                                label("저장한 PC",13f,secondary,true)
+                                for(host in saved.orEmpty()){
+                                    Row(Modifier.fillMaxWidth().border(1.dp,line,shape)
+                                        .clickable(role=Role.Button,onClickLabel="연결"){ connect(host) }
+                                        .padding(12.dp),
+                                        verticalAlignment=androidx.compose.ui.Alignment.CenterVertically,
+                                        horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                                        Column(Modifier.weight(1f)){
+                                            label(host,16f,ink,true)
+                                            label("등록됨",13f,secondary)
+                                        }
+                                        BasicText("연결",Modifier.background(ink,shape).padding(16.dp,10.dp),
+                                            style=TextStyle(color=bg,fontWeight=FontWeight.SemiBold,fontSize=14.sp))
+                                    }
+                                }
+                            }
+                        }
                         Column(verticalArrangement=Arrangement.spacedBy(5.dp)) {
                             label("PC 주소 직접 입력",13f,secondary,true)
                             BasicTextField(address,{address=it.take(15)},Modifier.fillMaxWidth()
