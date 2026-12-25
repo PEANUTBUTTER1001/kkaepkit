@@ -131,6 +131,13 @@ fn run_engine() -> Result<()> {
     let listener = TcpListener::bind((ip, PORT))?;
     let state = Arc::new(Mutex::new(State::load(ip.to_string())?));
     let (config, pc) = tls::configure(state.clone())?;
+    let jobs = state.clone();
+    std::thread::spawn(move || {
+        loop {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            jobs.lock().unwrap().poll_task();
+        }
+    });
     let local = state.clone();
     std::thread::spawn(move || {
         let _ = platform::serve(pipe, local);

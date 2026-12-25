@@ -255,7 +255,7 @@ fn session(
     let mut history = deck::History::default();
     let mut result = Value::Null;
     loop {
-        let (mask, video, ratio, buttons) = {
+        let (mask, video, ratio, task, buttons) = {
             let mut state = s.lock().unwrap();
             let mask = state.device(&fp).ok_or("revoked")?.mask;
             if first {
@@ -267,6 +267,11 @@ fn session(
                 state.video.remote(mask),
                 state.profile.ratio(),
                 if mask & 2 != 0 && video::unlocked() {
+                    state.task.snapshot(false)
+                } else {
+                    Value::Null
+                },
+                if mask & 2 != 0 && video::unlocked() {
                     state.deck.snapshot(false)
                 } else {
                     Value::Null
@@ -275,7 +280,7 @@ fn session(
         };
         write(
             c,
-            &json!({"op":"snapshot","v":VERSION,"session":session,"mask":mask,"deck":buttons,"ratio":ratio,"result":result,"video":video,"clock":capture::now()}),
+            &json!({"op":"snapshot","v":VERSION,"session":session,"mask":mask,"task":task,"deck":buttons,"ratio":ratio,"result":result,"video":video,"clock":capture::now()}),
         )?;
         first = false;
         let ping = message(c)?;
@@ -304,6 +309,11 @@ fn session(
                     )
                 };
             result = json!({"applied":applied});
+        } else if matches!(ping["op"].as_str(), Some("task.run" | "task.stop")) {
+            let mut st = s.lock().unwrap();
+            let allowed = st.device(&fp).ok_or("revoked")?.permits("input");
+            let message = st.task.remote(&ping, allowed, &mut history);
+            result = json!({"seq":ping["seq"].as_u64(),"status":"task","message":message,"clock":capture::now()});
         } else if ping["op"] == "command" {
             let st = s.lock().unwrap();
             let allowed = st.device(&fp).ok_or("revoked")?.permits("input");

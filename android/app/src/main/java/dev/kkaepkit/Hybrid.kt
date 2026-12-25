@@ -99,7 +99,7 @@ internal fun Hybrid(link:Link,s:Screen,foreground:Boolean,address:String,
                     if(s.mask and 2==0){
                         BasicText("이 휴대폰은 조작이 꺼져 있어요. PC의 기기와 권한에서 허용해 주세요.",style=TextStyle(color=bad,fontSize=13.sp))
                     } else if(foreground && s.revision!=0L){
-                        key(link,s.revision){ButtonDeck(s,ink,bg){ i -> link.tap(s.revision,i) }}
+                        key(link,s.revision){ButtonDeck(s,ink,bg,link::build){ i -> link.tap(s.revision,i) }}
                     } else if(foreground)BasicText("PC 잠금을 해제해 주세요.",style=TextStyle(color=muted,fontSize=14.sp))
                     BasicText("연결됨 · $address",style=TextStyle(color=muted,fontSize=13.sp))
                     for((i,name) in listOf("화면 보기","조작").withIndex()){

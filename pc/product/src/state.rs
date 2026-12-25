@@ -52,6 +52,7 @@ pub struct Pending {
     pub approved: Option<u8>,
 }
 pub struct State {
+    pub(crate) task: task::Task,
     pub video: video::Video,
     pub deck: deck::Deck,
     pub(crate) profile: profile::Profile,
@@ -88,6 +89,7 @@ impl State {
         let (video, deck) = profile.start();
         Ok(Self {
             registry,
+            task: task::Task::load(root().join("tasks.dat")),
             profile,
             video,
             deck,
@@ -154,6 +156,9 @@ impl State {
         self.failures = 0;
         Ok(())
     }
+    pub fn poll_task(&mut self) {
+        self.task.poll()
+    }
     pub fn command(&mut self, v: &Value) -> Value {
         if v["v"] != VERSION {
             return json!({"error":"설정 앱과 엔진 버전이 달라요."});
@@ -163,6 +168,7 @@ impl State {
         }
         let key = v["id"].as_str().unwrap_or_default();
         let mask = v["mask"].as_u64().filter(|&x| x <= 3).map(|x| x as u8);
+        self.task.local(v);
         self.profile.change(
             &root().join("layouts.dat"),
             &mut self.video,
@@ -221,7 +227,7 @@ impl State {
             .pending
             .as_ref()
             .map(|p| json!({"id":p.id,"code":p.code,"name":p.name,"confirmed":p.confirmed}));
-        json!({"profile":self.profile.local(),"deck":self.deck.snapshot(true),"video":self.video.local(),"v":1,"address":self.address,"open":self.open(),"blocked":self.cooldown(),"devices":devices,"pending":pending,"error":self.error})
+        json!({"task":self.task.snapshot(true),"profile":self.profile.local(),"deck":self.deck.snapshot(true),"video":self.video.local(),"v":1,"address":self.address,"open":self.open(),"blocked":self.cooldown(),"devices":devices,"pending":pending,"error":self.error})
     }
 }
 
@@ -232,6 +238,7 @@ mod tests {
         State {
             registry: Registry::default(),
             deck: Default::default(),
+            task: Default::default(),
             profile: Default::default(),
             video: Default::default(),
             pending: None,

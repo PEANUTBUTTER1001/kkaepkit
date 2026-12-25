@@ -1,6 +1,7 @@
 package dev.kkaepkit
 
 import androidx.compose.foundation.*
+import androidx.compose.animation.core.*
 import androidx.compose.foundation.interaction.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -61,13 +62,14 @@ private val light=listOf(0xff46535c,0xff0b5fbf,0xff13693f,0xff7f5200,0xffae231b,
 private val dark=listOf(0xffb4c0c7,0xff74b7ff,0xff62d491,0xfff3c04f,0xffff948a,0xffff92cb)
 
 @Composable
-internal fun ButtonDeck(screen:Screen,ink:Color,bg:Color,send:(Int)->Boolean){
+internal fun ButtonDeck(screen:Screen,ink:Color,bg:Color,build:(BuildTask)->Boolean,send:(Int)->Boolean){
     val scale=LocalDensity.current.fontScale
     val columns=if(scale>1.4f)2 else if(scale>1.2f)3 else 4
     val colors=if(isSystemInDarkTheme())dark else light
     var busy by remember { mutableStateOf(false) }
     Column(verticalArrangement=Arrangement.spacedBy(8.dp)){
         BasicText("작업",style=TextStyle(color=ink,fontWeight=FontWeight.Bold,fontSize=18.sp))
+        screen.task?.let { BuildCard(it,ink,colors,build) }
         if(screen.buttons.isEmpty()) BasicText("아직 버튼이 없어요.",style=TextStyle(color=ink))
         BoxWithConstraints(Modifier.fillMaxWidth()){
             val width=(maxWidth-8.dp*(columns-1))/columns
@@ -97,7 +99,7 @@ internal fun ButtonDeck(screen:Screen,ink:Color,bg:Color,send:(Int)->Boolean){
                         }.padding(horizontal=5.dp,vertical=7.dp),
                         horizontalAlignment=Alignment.CenterHorizontally,
                         verticalArrangement=Arrangement.spacedBy(3.dp,Alignment.CenterVertically)){
-                        Canvas(Modifier.size(20.dp)){
+                        Canvas(Modifier.size(25.dp)){
                             scale(size.width/24f,pivot=androidx.compose.ui.geometry.Offset.Zero){
                                 drawPath(path,if(down)bg else tint,style=Stroke(1.8f,cap=StrokeCap.Round,join=StrokeJoin.Round))
                             }
@@ -116,5 +118,60 @@ internal fun ButtonDeck(screen:Screen,ink:Color,bg:Color,send:(Int)->Boolean){
             else->""
         }
         BasicText(feedback,style=TextStyle(color=ink,fontSize=13.sp))
+    }
+}
+
+data class BuildTask(val version:Long,val state:String,val name:String,val ready:Boolean,val elapsed:Long,val typical:Long,val code:String)
+
+@Composable
+private fun BuildCard(t:BuildTask,ink:Color,colors:List<Long>,request:(BuildTask)->Boolean){
+    val running=t.state=="run"
+    val (label,icon,tone)=when(t.state){
+        "run" -> Triple("빌드 중","M12 3a9 9 0 1 0 9 9",3)
+        "ok" -> Triple("빌드 성공","M4.5 12.5l5 5 10-11",2)
+        "fail" -> Triple("빌드 실패","M6 6l12 12M18 6 6 18",4)
+        "stop" -> Triple("빌드 중지함","M6 6h12v12H6z",0)
+        "unk" -> Triple("빌드 상태 확인 안 됨","M12 4 2.8 20h18.4zM12 10v4.5M12 17.4v.1",4)
+        else -> Triple("빌드","M7 4.5v15l12-7.5z",0)
+    }
+    val color=if(tone==0)ink else Color(colors[tone])
+    val inset=if(isSystemInDarkTheme())Color(0xff202a2f) else Color(0xffeef2f4)
+    fun seconds(ms:Long)="${ms/1000}.${ms/100%10}초"
+    val sub=when{
+        !t.ready -> "PC 작업 기록에서 명령을 등록해 주세요."
+        t.state=="fail" -> if(t.code=="") "PC에서 실행 설정을 확인해 주세요." else "종료 코드 ${t.code} · PC 작업 기록 확인"
+        running && t.typical>0 -> "보통 "+seconds(t.typical)+if(t.elapsed>t.typical)"보다 오래 걸려요" else " 걸려요"
+        else -> t.name
+    }
+    var busy by remember(t.version){mutableStateOf(false)}
+    val shape=RoundedCornerShape(9.dp)
+    Box(Modifier.fillMaxWidth().background(inset,shape)){
+        Row(Modifier.fillMaxWidth().heightIn(min=66.dp).padding(12.dp,8.dp,8.dp,11.dp),verticalAlignment=Alignment.CenterVertically,
+            horizontalArrangement=Arrangement.spacedBy(11.dp)){
+            if(running){
+                val trans=androidx.compose.animation.core.rememberInfiniteTransition()
+                val angle by trans.animateFloat(0f,360f,infiniteRepeatable(tween(1000,easing=LinearEasing)))
+                Canvas(Modifier.size(25.dp)){drawArc(color,angle,265f,false,style=Stroke(2.dp.toPx()))}
+            } else {
+                val path=remember(icon){PathParser().parsePathString(icon).toPath()}
+                Canvas(Modifier.size(25.dp)){
+                    scale(size.width/24f,pivot=androidx.compose.ui.geometry.Offset.Zero){
+                        drawPath(path,color,style=Stroke(1.9f,cap=StrokeCap.Round,join=StrokeJoin.Round))
+                    }
+                }
+            }
+            Column(Modifier.weight(1f)){
+                BasicText(label+if(t.state=="idle"||t.state=="unk")"" else " · "+seconds(t.elapsed),
+                    style=TextStyle(color=color,fontSize=16.sp,fontWeight=FontWeight(750)))
+                BasicText(if(busy)"요청이 밀렸어요. 다시 눌러 주세요." else sub,style=TextStyle(color=Color(colors[0]),fontSize=12.sp))
+            }
+            BasicText(if(running)"■ 중지" else if(t.state=="idle")"▷ 실행" else "▷ 다시",
+                Modifier.background(if(running)inset else ink.copy(alpha=if(t.ready)1f else .3f),RoundedCornerShape(7.dp))
+                    .border(1.dp,if(running)Color(colors[0]) else Color.Transparent,RoundedCornerShape(7.dp))
+                    .clickable(enabled=t.ready,role=Role.Button){busy=!request(t)}.padding(10.dp),
+                style=TextStyle(color=if(running)ink else if(isSystemInDarkTheme())Color.Black else Color.White,fontSize=13.sp,fontWeight=FontWeight.Bold))
+        }
+        if(running && t.typical>0)Box(Modifier.align(Alignment.BottomStart)
+            .fillMaxWidth((t.elapsed.toFloat()/t.typical).coerceIn(0f,1f)).height(5.dp).background(color))
     }
 }
