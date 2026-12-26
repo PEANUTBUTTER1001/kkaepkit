@@ -8,6 +8,8 @@ import android.view.Surface
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.*
@@ -26,12 +28,22 @@ import kotlin.concurrent.thread
 private const val MAX_VIDEO=4*1024*1024
 private fun micros()=System.nanoTime()/1000
 private data class Tile(val id:String,val x:Float,val y:Float,val width:Float,val height:Float)
-private data class Display(val ratio:Float=0.9f, val message:String="영상을 시작하고 있어요.",val stats:String="",val tiles:List<Tile> = emptyList())
+private data class Display(val ratio:Float=0.9f, val message:String="영상을 시작하고 있어요.",val stats:String="",val tiles:List<Tile> = emptyList(),val stopped:Boolean=false)
 
 @Composable
-internal fun VideoPanel(link:Link,epoch:Long,overlay:Boolean,pieces:Map<String,String>,aspect:Float) {
+internal fun VideoPanel(link:Link,epoch:Long,overlay:Boolean,pieces:Map<String,String>,aspect:Float,reconnect:Boolean) {
+    var generation by remember { mutableIntStateOf(0) }
+    key(generation){
+        Stream(link,epoch,overlay,pieces,aspect,reconnect){ generation++ }
+    }
+}
+
+@Composable
+private fun Stream(link:Link,epoch:Long,overlay:Boolean,pieces:Map<String,String>,aspect:Float,
+                   reconnect:Boolean,retry:()->Unit) {
     var screen by remember { mutableStateOf(Display()) }
     val player=remember(aspect) { Player(link,epoch,aspect){ screen=it } }
+    SideEffect { player.reconnect=reconnect }
     DisposableEffect(player) { onDispose { player.stop() } }
     BoxWithConstraints(Modifier.aspectRatio(screen.ratio).background(Color.Black),contentAlignment=Alignment.Center) {
         AndroidView(factory={ ctx -> SurfaceView(ctx).also { it.holder.addCallback(player) } },
@@ -62,13 +74,18 @@ internal fun VideoPanel(link:Link,epoch:Long,overlay:Boolean,pieces:Map<String,S
             }
         }
         if(screen.message.isNotEmpty()) Box(Modifier.fillMaxSize().background(Color.Black),contentAlignment=Alignment.Center) {
-            BasicText(screen.message,style=TextStyle(color=Color.White,fontSize=14.sp))
+            Column(horizontalAlignment=Alignment.CenterHorizontally){
+                BasicText(screen.message,style=TextStyle(color=Color.White,fontSize=14.sp))
+                if(screen.stopped)BasicText("영상 다시 시작",Modifier.clickable(role=Role.Button,onClick=retry)
+                    .padding(14.dp),style=TextStyle(color=Color.White,fontSize=14.sp))
+            }
         } else if(overlay) BasicText(screen.stats,Modifier.align(Alignment.BottomStart)
             .background(Color(0xb0000000)).padding(6.dp),style=TextStyle(color=Color.White,fontSize=12.sp))
     }
 }
 
 private class Player(val link:Link,val epoch:Long,val aspect:Float,val display:(Display)->Unit): SurfaceHolder.Callback {
+    @Volatile var reconnect=false
     private val handler=Handler(Looper.getMainLooper())
     @Volatile private var current: Run?=null
     override fun surfaceChanged(holder:SurfaceHolder,format:Int,w:Int,h:Int) {}
@@ -90,19 +107,21 @@ private class Player(val link:Link,val epoch:Long,val aspect:Float,val display:(
     private inner class Run(val surface:Surface) {
         @Volatile var raw:Socket?=null
         @Volatile var attempt=0
+        private val recovery=VideoRecovery()
         fun active()=current===this && surface.isValid && link.endpoint(epoch)!=null
         fun update(d:Display,n:Int) { handler.post { if(current===this && attempt==n) display(d) } }
         fun play(){
             while(active()){
                 val ep=link.endpoint(epoch) ?: break
                 try {
+                    if(!recovery.canStart(android.os.SystemClock.elapsedRealtime(),reconnect))break
                     ep.network.socketFactory.createSocket().use { transport ->
                         raw=transport
                         if(!active())return
                         ep.open(transport).use { tls ->
                             val channel=Channel(tls)
                             channel.send("hello","v" to 1,"channel" to "video","session" to ep.session,
-                                "epoch" to epoch,"aspect" to aspect,"low" to (attempt>=3))
+                                "epoch" to epoch,"aspect" to aspect,"low" to recovery.low)
                             val input=DataInputStream(tls.inputStream)
                             var best=Long.MAX_VALUE
                             var offset=0L
@@ -144,12 +163,12 @@ private class Player(val link:Link,val epoch:Long,val aspect:Float,val display:(
                     if(current!==this)return
                     attempt++
                     link.report=null
-                    update(Display(message=if(attempt>4)"영상을 시작하지 못했어요." else "영상을 다시 시작하고 있어요."),attempt)
-                    if(attempt>4)return
-                    Thread.sleep(500)
+                    val wait=recovery.failed(android.os.SystemClock.elapsedRealtime(),reconnect) ?: break
+                    update(Display(message="영상을 다시 시작하고 있어요."),attempt)
+                    Thread.sleep(wait)
                 }
             }
-            update(Display(message="영상이 중지됐어요."),attempt)
+            update(Display(message="영상이 중지됐어요.",stopped=true),attempt)
         }
 
         private fun decode(input:DataInputStream,offset:Long,w:Int,h:Int,ratio:Float,n:Int,tiles:List<Tile>){
@@ -172,6 +191,7 @@ private class Player(val link:Link,val epoch:Long,val aspect:Float,val display:(
                         f[5]-f[4],rendered-f[5],rendered-f[0]-correction,f[6]))
                     val span=rendered-mark
                     if(span>=1_000_000 && samples.isNotEmpty()){
+                        recovery.rendered()
                         val r=LongArray(10)
                         for(i in 0..6)r[i]=samples.map{it[i]}.sorted()[samples.size/2].coerceAtLeast(0)
                         r[7]=samples.map{it[6]}.sorted()[(samples.size*95-1)/100].coerceAtLeast(0)
