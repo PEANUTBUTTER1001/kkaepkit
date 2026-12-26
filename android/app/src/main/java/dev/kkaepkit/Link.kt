@@ -97,6 +97,7 @@ internal class Channel(socket: SSLSocket) {
 
 data class Screen(val stage: String, val code: String = "", val mask: Int = 0, val message: String = "", val video: String = "", val epoch:Long = 0, val overlay:Boolean=false, val pieces:Map<String,String> = emptyMap(),
     val buttons:List<Shortcut> = emptyList(), val revision:Long=0, val feedback:String="",
+    val reconnect:Boolean=true,val retryable:Boolean=false,
     val pad:Boolean=false,val task:BuildTask?=null,val ratio:Int=42, val splitError:Boolean=false)
 
 internal fun validPcAddress(address:String):Boolean {
@@ -172,7 +173,7 @@ class Link(private val context: Context, private val show: (Screen)->Unit) {
         pins.remove(address)
         save(pins)
     }
-    fun connect(address: String, savedOnly:Boolean=false) {
+    fun connect(address: String, savedOnly:Boolean=false, recovering:Boolean=false) {
         var online = false
         var pending=false
         var building=false
@@ -180,10 +181,9 @@ class Link(private val context: Context, private val show: (Screen)->Unit) {
             val ip = InetAddress.getByAddress(address.split('.').map { it.toInt().toByte() }.toByteArray())
             require(ip is Inet4Address && ip.isSiteLocalAddress)
             val cm = context.getSystemService(ConnectivityManager::class.java)
-            val network = cm.activeNetwork ?: error("Wi-Fi에 연결되어 있지 않아요.")
-            check(cm.getNetworkCapabilities(network)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)==true) {
-                "Wi-Fi에 연결되어 있지 않아요."
-            }
+            val network = cm.activeNetwork ?: throw NoRouteToHostException()
+            if(cm.getNetworkCapabilities(network)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)!=true)
+                throw NoRouteToHostException()
             val pins = load()
             val pin = if(pins.has(address)) pins.getString(address) else null
             check(!savedOnly || pin!=null) { "저장한 PC 등록을 확인해 주세요." }
@@ -193,7 +193,7 @@ class Link(private val context: Context, private val show: (Screen)->Unit) {
             network.socketFactory.createSocket().use { raw ->
                 transport = raw
                 check(!cancelled)
-                raw.connect(InetSocketAddress(ip,8421),5000)
+                raw.connect(InetSocketAddress(ip,8421),if(recovering)2800 else 5000)
                 raw.soTimeout = 3000
                 raw.tcpNoDelay = true
                 (tls.socketFactory.createSocket(raw,address,8421,true) as SSLSocket).use { ssl ->
@@ -206,10 +206,11 @@ class Link(private val context: Context, private val show: (Screen)->Unit) {
                     val np = ByteArray(32).also { SecureRandom().nextBytes(it) }
                     val channel = Channel(ssl)
                     val known = pin == pc.hex() || pins.keys().asSequence().any { pins.optString(it)==pc.hex() }
-                    channel.send("hello","v" to 1,"channel" to "control","registered" to known,
+                    channel.send("hello","v" to 1,"channel" to "control","registered" to known,"recover" to recovering,
                         "name" to Build.MODEL,"commit" to hash("KK1-commit".toByteArray(),pc,phone,np).hex())
                     var response = channel.read()
                     if (response.getString("op")=="challenge") {
+                        check(!recovering) { "PC 등록이 해제됐어요. 다시 등록해 주세요." }
                         val nh = response.getString("nonce").bytes()
                         channel.send("reveal","nonce" to np.hex())
                         check(channel.read().getString("op")=="compare")
@@ -246,7 +247,7 @@ class Link(private val context: Context, private val show: (Screen)->Unit) {
                         if (!online && pin==null) save(pins.put(address,pc.hex()))
                         online=true
                         val video=response.optJSONObject("video")
-                        val state=if(mask and 1==0) "denied" else video?.optString("status") ?: "empty"
+                        val state=if(response.optBoolean("locked")) "locked" else if(mask and 1==0) "denied" else video?.optString("status") ?: "empty"
                         val epoch=video?.optLong("epoch") ?: 0L
                         endpoint=if(state=="ready") Endpoint(network,ip,address,session,epoch,pc.hex()) else null
                         val states=mutableMapOf<String,String>()
@@ -282,13 +283,17 @@ class Link(private val context: Context, private val show: (Screen)->Unit) {
                         val pad=response.optBoolean("pad")
                         val received=System.nanoTime()/1000
                         val offset=clockOffset ?: (received-response.optLong("clock"))
-                        if(mask and 2==0 || revision==0L)clearPad()
-                        show(Screen("online",pad=pad,task=task,mask=mask,video=state,epoch=epoch,
+                        if(state=="locked")clearTaps()
+                        else if(mask and 2==0){
+                            clearPad()
+                            taps.removeIf { it is Tap || it is BuildRequest }
+                        } else if(revision==0L)clearPad()
+                        show(Screen("online",reconnect=response.optBoolean("reconnect",false),pad=pad,task=task,mask=mask,video=state,epoch=epoch,
                             buttons=buttons,revision=revision,ratio=ratio,splitError=splitError,feedback=if(System.nanoTime()<until)feedback else "",
                             overlay=video?.optBoolean("overlay")==true,pieces=states))
-                        val request=taps.poll(if(building)300L else 1000L,java.util.concurrent.TimeUnit.MILLISECONDS)
+                        val request=taps.poll(150L,java.util.concurrent.TimeUnit.MILLISECONDS)
                         if(cancelled)break
-                        if(request is Pad && request.generation==padGeneration && pad && revision!=0L && mask and 2!=0){
+                        if(state!="locked" && request is Pad && request.generation==padGeneration && pad && revision!=0L && mask and 2!=0){
                             if(System.nanoTime()/1000-request.time<250000){
                                 lastTap=request.time
                                 pending=true
@@ -299,7 +304,7 @@ class Link(private val context: Context, private val show: (Screen)->Unit) {
                             feedback="오래된 입력을 취소했어요."
                             until=System.nanoTime()+1_800_000_000L
                         }
-                        if(request is BuildRequest && System.nanoTime()/1000-request.time<1000000){
+                        if(request is BuildRequest && mask and 2!=0 && state!="locked" && System.nanoTime()/1000-request.time<1000000){
                             lastTap=request.time
                             pending=true
                             channel.send(if(request.task.state=="run")"task.stop" else "task.run",
@@ -307,13 +312,13 @@ class Link(private val context: Context, private val show: (Screen)->Unit) {
                             response=channel.read()
                             continue
                         }
-                        if(request is Split){
+                        if(request is Split && mask and 1!=0 && state!="locked"){
                             channel.send("ratio","session" to session,"epoch" to request.epoch,
                                 "previous" to request.previous,"ratio" to request.percent)
                             response=channel.read()
                             continue
                         }
-                        val tap=request as? Tap
+                        val tap=if(mask and 2!=0 && state!="locked")request as? Tap else null
                         if(tap!=null && (tap.revision!=revision || System.nanoTime()/1000-tap.time>=250000)){
                             feedback="오래된 입력을 취소했어요."
                             until=System.nanoTime()+1_800_000_000L
@@ -342,19 +347,21 @@ class Link(private val context: Context, private val show: (Screen)->Unit) {
             }
         } catch (e: Exception) {
             if (!cancelled) {
+                val certificate=generateSequence<Throwable>(e) { it.cause }.any { it is CertificateException }
+                val retryable=e is IOException && !certificate && (online || e !is SSLException)
                 val msg=when {
-                    building -> "빌드 상태 확인 안 됨 · PC에 다시 연결해 주세요."
+                    certificate -> "PC 인증서가 달라요. 등록 정보를 확인해 주세요."
+                    e is NoRouteToHostException -> "Wi-Fi에 연결되어 있지 않아요."
                     pending -> "결과 확인 안 됨 · 연결이 끊겼어요."
+                    building -> "빌드 상태 확인 안 됨"
                     online -> "연결이 끊겼어요. 등록 상태와 PC를 확인해 주세요."
-                    generateSequence<Throwable>(e) { it.cause }.any { it is CertificateException } ->
-                        "PC 인증서가 달라요. 등록 정보를 확인해 주세요."
                     e is IllegalStateException && e.message?.endsWith("요.")==true -> e.message!!
                     e is SSLException -> "인증 실패. PC에서 휴대폰 추가를 열어 주세요."
                     else -> "연결할 수 없어요. PC 주소, 네트워크와 방화벽을 확인해 주세요."
                 }
-                show(Screen("error",message=msg))
+                show(Screen("error",message=msg,retryable=retryable))
             }
-        } finally { endpoint=null; transport=null }
+        } finally { cancelled=true; clearTaps(); endpoint=null; transport=null }
     }
 }
 

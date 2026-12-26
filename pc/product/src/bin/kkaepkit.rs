@@ -185,6 +185,7 @@ slint::slint! {
         in property<float> send-ms;
         in property<float> display-ms;
         in-out property<bool> overlay;
+        in-out property<bool> reconnect;
         property<bool> modal: root.code!="" || root.removing!="";
         property<bool> dark: Palette.color-scheme == ColorScheme.dark;
         property<color> ink: dark ? #eaf0f3 : #131a1f;
@@ -575,6 +576,15 @@ slint::slint! {
                             toggled=>{root.command("overlay",self.checked?"on":"off",0);}}
                     }
                     Text {text:"연결";font-weight:700;color:root.ink;}
+                    HorizontalLayout {
+                        VerticalLayout {
+                            Text {text:"끊기면 자동으로 다시 연결";font-weight:600;color:root.ink;}
+                            Text {text:"등록과 권한을 다시 확인한 뒤 이어요";font-size:13px;color:root.muted;}
+                        }
+                        CheckBox {width:44px;text:"";accessible-label:"끊기면 자동으로 다시 연결";
+                            checked<=>root.reconnect;enabled:!root.modal;
+                            toggled=>{root.command("reconnect",self.checked?"on":"off",0);}}
+                    }
                     HorizontalLayout {
                         Text {text:"Wi-Fi · TLS 1.3   "+root.address;color:root.ink;}
                         Action {label:"주소 복사";width:110px;enabled:!root.modal && root.address!="";activate=>{root.command("copy",root.address,0);}}
@@ -1028,6 +1038,7 @@ fn refresh(ui: &Settings, v: &Value) {
         }
         .into(),
     );
+    ui.set_reconnect(v["reconnect"] == true);
     ui.set_overlay(video["overlay"] == true);
     let choices: Vec<Choice> = video["choices"]
         .as_array()

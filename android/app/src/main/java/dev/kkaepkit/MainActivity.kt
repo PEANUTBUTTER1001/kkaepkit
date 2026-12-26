@@ -30,15 +30,36 @@ class MainActivity: ComponentActivity() {
     private var screen by mutableStateOf(Screen("address"))
     private var address by mutableStateOf("")
     private var inForeground by mutableStateOf(false)
-    override fun onResume(){super.onResume();inForeground=true}
-    override fun onPause(){inForeground=false;link?.clearPad();super.onPause()}
+    private val timer=android.os.Handler(android.os.Looper.getMainLooper())
+    private var recovery:Recovery?=null
+    private var retryText by mutableStateOf("")
+    private fun now()=android.os.SystemClock.elapsedRealtime()
+    override fun onResume(){
+        super.onResume()
+        inForeground=true
+        schedule()
+    }
+    override fun onPause(){
+        inForeground=false
+        link?.clearPad()
+        if(screen.stage=="offline"){
+            detach()
+            if(recovery==null)retryText="직접 연결해 주세요."
+        }
+        super.onPause()
+    }
     override fun onStop(){link?.clearTaps();inForeground=false;super.onStop()}
+    private fun detach() {
+        timer.removeCallbacksAndMessages(null)
+        val active=link
+        link=null
+        if(active!=null)thread { active.stop() }
+    }
     private fun cancel() {
         link?.clearPad()
-        val active = link
-        link = null
+        detach()
+        recovery=null
         screen = Screen("address")
-        thread { active?.stop() }
     }
     override fun onDestroy() { cancel(); super.onDestroy() }
 
@@ -50,13 +71,82 @@ class MainActivity: ComponentActivity() {
             return
         }
         cancel()
-        lateinit var current: Link
+        screen=Screen("busy")
+        launchLink(host,saved!=null,false)
+    }
+
+    // A fresh Link owns each input queue, video endpoint and TLS handshake.
+    private fun launchLink(host:String,saved:Boolean,recovering:Boolean) {
+        lateinit var current:Link
         current=Link(applicationContext) { result ->
-            runOnUiThread { if (link===current) screen=result }
+            runOnUiThread { if(link===current)receive(result) }
         }
         link=current
-        screen=Screen("busy")
-        thread { current.connect(host,savedOnly=saved!=null) }
+        thread { current.connect(host,saved,recovering) }
+    }
+
+    private fun receive(result:Screen) {
+        val cycle=recovery
+        if(cycle!=null && (cycle.remaining(now())==0L || !inForeground)){
+            detach()
+            schedule()
+            return
+        }
+        if(result.stage=="online"){
+            timer.removeCallbacksAndMessages(null)
+            recovery=null
+            screen=result
+            return
+        }
+        if(result.stage!="error"){
+            screen=result
+            return
+        }
+        detach()
+        if(!result.retryable || (screen.stage!="online" && screen.stage!="offline")){
+            recovery=null
+            screen=result
+            return
+        }
+        if(screen.stage=="offline" && cycle==null){
+            retryText="연결할 수 없어요. 다시 시도해 주세요."
+        }
+        if(screen.stage=="online"){
+            recovery=Recovery(now(),screen.reconnect)
+            screen=Screen("offline",ratio=screen.ratio,
+                buttons=screen.buttons.map { it.copy(available=false) },
+                message=result.message.takeIf { it.contains("확인 안 됨") }.orEmpty())
+        }
+        schedule()
+    }
+
+    private fun schedule(manual:Boolean=false) {
+        val cycle=recovery ?: return
+        if(!inForeground || link!=null)return
+        timer.removeCallbacksAndMessages(null)
+        val at=now()
+        val wait=cycle.delay(at)
+        if(wait==null){
+            retryText=if(cycle.automatic)"1분이 지났어요. 직접 연결해 주세요." else "자동 연결이 꺼져 있어요."
+        } else if(wait>0 && !manual){
+            timer.postDelayed({schedule()},wait)
+        } else if(cycle.begin(at,manual)){
+            retryText="다시 연결하고 있어요 (${cycle.attempts}번째)."
+            timer.postDelayed({detach();schedule()},cycle.remaining(at))
+            launchLink(address.trim(),true,true)
+        }
+    }
+
+    private fun retry() {
+        if(screen.stage!="offline" || !inForeground || link!=null)return
+        if(recovery?.delay(now())!=null){
+            schedule(manual=true)
+            return
+        }
+        detach()
+        recovery=null
+        retryText="다시 연결하고 있어요."
+        launchLink(address.trim(),true,true)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -64,6 +154,7 @@ class MainActivity: ComponentActivity() {
 
         // Keep a stale remote frame out of the Android task switcher.
         if (android.os.Build.VERSION.SDK_INT >= 33) setRecentsScreenshotEnabled(false)
+        else window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
         setContent {
             val dark=isSystemInDarkTheme()
             val bg=if(dark) Color(0xff151c20) else Color(0xfffbfcfd)
@@ -89,8 +180,15 @@ class MainActivity: ComponentActivity() {
             }
             val current=screen
             BackHandler(current.stage!="address") { cancel() }
-            if(current.stage=="online"){
-                link?.let { Hybrid(it,current,inForeground,address,ink,bg,secondary,line,bad){cancel()} }
+            if(current.stage=="online" || current.stage=="offline"){
+                var mouse by remember { mutableStateOf(false) }
+                if(current.stage=="offline"){
+                    Offline(current,retryText,ink,bg,secondary,line,::retry,::cancel)
+                } else if(current.video=="locked"){
+                    Locked(ink,bg,secondary)
+                } else link?.let {
+                    Hybrid(it,current,inForeground,address,ink,bg,secondary,line,bad,mouse,{mouse=it}){cancel()}
+                }
             } else Column(Modifier.fillMaxSize().background(bg).systemBarsPadding().imePadding()
                 .verticalScroll(rememberScrollState()).padding(horizontal=22.dp,vertical=26.dp),
                 verticalArrangement=Arrangement.spacedBy(20.dp)) {

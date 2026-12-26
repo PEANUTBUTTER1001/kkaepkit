@@ -34,9 +34,9 @@ private fun videoMessage(status:String)=when(status){
 
 @Composable
 internal fun Hybrid(link:Link,s:Screen,foreground:Boolean,address:String,
-                    ink:Color,bg:Color,muted:Color,line:Color,bad:Color,disconnect:()->Unit){
-    var mouse by remember(link){mutableStateOf(false)}
-    androidx.activity.compose.BackHandler(mouse){link.clearPad();mouse=false}
+                    ink:Color,bg:Color,muted:Color,line:Color,bad:Color,mouse:Boolean,
+                    selectMouse:(Boolean)->Unit,disconnect:()->Unit){
+    androidx.activity.compose.BackHandler(mouse){link.clearPad();selectMouse(false)}
     Column(Modifier.fillMaxSize().background(bg).systemBarsPadding()){
         Row(Modifier.zIndex(1f).fillMaxWidth().background(bg).padding(horizontal=12.dp),verticalAlignment=Alignment.CenterVertically){
             BasicText(if(mouse)"터치패드" else "함께 보기",Modifier.weight(1f),
@@ -48,7 +48,7 @@ internal fun Hybrid(link:Link,s:Screen,foreground:Boolean,address:String,
             listOf("화면","마우스").forEachIndexed { index,title ->
                 val active=mouse==(index==1)
                 Column(Modifier.weight(1f).selectable(active,role=Role.Tab){
-                    if(!active){link.clearTaps();mouse=index==1}
+                    if(!active){link.clearTaps();selectMouse(index==1)}
                 },horizontalAlignment=Alignment.CenterHorizontally){
                     BasicText(title,Modifier.padding(vertical=10.dp),style=TextStyle(
                         fontSize=14.sp,color=if(active)ink else muted,fontWeight=FontWeight.SemiBold))

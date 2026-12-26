@@ -111,6 +111,13 @@ pub fn identity() -> Result<(Vec<u8>, Vec<u8>)> {
 }
 pub fn configure(state: Shared) -> Result<(Arc<ServerConfig>, [u8; 32])> {
     let (cert, key) = identity()?;
+    configure_identity(state, cert, key)
+}
+fn configure_identity(
+    state: Shared,
+    cert: Vec<u8>,
+    key: Vec<u8>,
+) -> Result<(Arc<ServerConfig>, [u8; 32])> {
     let pc = hash(&[&cert]);
     let mut config = ServerConfig::builder_with_provider(Arc::new(default_provider()))
         .with_protocol_versions(&[&version::TLS13])?
@@ -230,6 +237,10 @@ fn session(
         return Err("version".into());
     }
     let known = s.lock().unwrap().device(&fp).is_some();
+    if !known && hello["recover"] == true {
+        write(c, &json!({"op":"reset"}))?;
+        return Err("revoked".into());
+    }
     if !known {
         let id = hex(&random()?);
         let result = pair(c, s, &id, pc, &phone, &hello);
@@ -255,32 +266,36 @@ fn session(
     let mut history = deck::History::default();
     let mut result = Value::Null;
     loop {
-        let (mask, video, ratio, task, buttons) = {
+        let (mask, video, ratio, task, buttons, locked, reconnect) = {
             let mut state = s.lock().unwrap();
             let mask = state.device(&fp).ok_or("revoked")?.mask;
             if first {
                 state.video.session = session.clone();
                 state.online = Some((fp.clone(), c.sock.stream.try_clone()?));
             }
+            let video = state.video.remote(mask);
+            let locked = video["status"] == "locked" || !video::unlocked();
             (
                 mask,
-                state.video.remote(mask),
+                video,
                 state.profile.ratio(),
-                if mask & 2 != 0 && video::unlocked() {
+                if mask & 2 != 0 && !locked {
                     state.task.snapshot(false)
                 } else {
                     Value::Null
                 },
-                if mask & 2 != 0 && video::unlocked() {
+                if mask & 2 != 0 && !locked {
                     state.deck.snapshot(false)
                 } else {
                     Value::Null
                 },
+                locked,
+                state.reconnect(),
             )
         };
         write(
             c,
-            &json!({"op":"snapshot","pad":true,"v":VERSION,"session":session,"mask":mask,"task":task,"deck":buttons,"ratio":ratio,"result":result,"video":video,"clock":capture::now()}),
+            &json!({"op":"snapshot","locked":locked,"reconnect":reconnect,"pad":true,"v":VERSION,"session":session,"mask":mask,"task":task,"deck":buttons,"ratio":ratio,"result":result,"video":video,"clock":capture::now()}),
         )?;
         first = false;
         c.sock.deadline = Instant::now() + Duration::from_secs(3);
@@ -378,5 +393,106 @@ pub fn listen(listener: TcpListener, state: Shared, config: Arc<ServerConfig>, p
         std::thread::spawn(move || {
             let _ = session(&mut c, &state, &pc, &control);
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Mutex;
+
+    #[test]
+    fn ten_reconnections_require_fresh_sessions_and_current_permissions() -> Result<()> {
+        let host = rcgen::generate_simple_self_signed(vec!["localhost".into()])?;
+        let phone = rcgen::generate_simple_self_signed(vec!["probe.local".into()])?;
+        let mut roots = RootCertStore::empty();
+        roots.add(host.cert.der().clone())?;
+        let fp = hex(&hash(&[phone.cert.der().as_ref()]));
+        let client = Arc::new(
+            ClientConfig::builder_with_provider(Arc::new(default_provider()))
+                .with_protocol_versions(&[&version::TLS13])?
+                .with_root_certificates(roots)
+                .with_client_auth_cert(
+                    vec![phone.cert.der().clone()],
+                    PrivatePkcs8KeyDer::from(phone.signing_key.serialize_der()).into(),
+                )?,
+        );
+        let mut state = state::tests::empty();
+        let file = std::env::temp_dir().join(format!("kkaep-session-{}.json", hex(&random()?)));
+        state.test_device(file.clone(), &fp)?;
+        let shared = Arc::new(Mutex::new(state));
+        let (server, pc) = configure_identity(
+            shared.clone(),
+            host.cert.der().to_vec(),
+            host.signing_key.serialize_der(),
+        )?;
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let mut ids = std::collections::HashSet::new();
+        let mut old = String::new();
+        for n in 0..=12 {
+            let mask = if n % 2 == 0 { 3 } else { 1 };
+            {
+                let mut st = shared.lock().unwrap();
+                if n == 11 {
+                    st.command(&json!({"v":1,"op":"revoke","id":fp}));
+                } else if n == 12 {
+                    st.command(&json!({"v":1,"op":"open"}));
+                } else {
+                    st.command(&json!({"v":1,"op":"set","id":fp,"mask":mask}));
+                }
+            }
+            let sock = TcpStream::connect(listener.local_addr()?)?;
+            sock.set_read_timeout(Some(Duration::from_secs(4)))?;
+            let (stream, _) = listener.accept()?;
+            let mut c = StreamOwned::new(
+                ServerConnection::new(server.clone())?,
+                Timed {
+                    stream,
+                    deadline: Instant::now() + Duration::from_secs(3),
+                },
+            );
+            let s = shared.clone();
+            let worker = std::thread::spawn(move || session(&mut c, &s, &pc, &Mutex::new(())));
+            let mut phone = StreamOwned::new(
+                ClientConnection::new(client.clone(), "localhost".try_into()?)?,
+                sock,
+            );
+            let response = write(
+                &mut phone,
+                &json!({"op":"hello","v":1,"channel":"control","registered":true,"recover":n>0}),
+            )
+            .and_then(|_| read(&mut phone));
+            if n == 11 {
+                assert!(response.is_err());
+            } else if n == 12 {
+                assert_eq!(response?["op"], "reset");
+            } else {
+                let snap = response?;
+                assert_eq!(snap["op"], "snapshot");
+                assert_eq!(snap["mask"], mask);
+                assert_eq!(snap["reconnect"], true);
+                assert!(snap["locked"].is_boolean() && snap["ratio"].is_number());
+                assert!(snap["result"].is_null());
+                if mask == 1 || snap["locked"] == true {
+                    assert!(snap["deck"].is_null() && snap["task"].is_null());
+                }
+                let id = snap["session"].as_str().unwrap().to_string();
+                assert!(ids.insert(id.clone()));
+                if n > 0 {
+                    write(
+                        &mut phone,
+                        &json!({"op":"command","session":old,"seq":1,"index":0}),
+                    )?;
+                    assert!(read(&mut phone).is_err());
+                }
+                old = id;
+            }
+            drop(phone);
+            assert!(worker.join().unwrap().is_err());
+            let st = shared.lock().unwrap();
+            assert!(st.video.session.is_empty() && st.online.is_none() && st.pending.is_none());
+        }
+        std::fs::remove_file(file)?;
+        Ok(())
     }
 }
