@@ -19,6 +19,10 @@ slint::slint! {
         in property<string> label;
         in property<bool> primary;
         in property<bool> danger;
+        in property<int> nav-icon: -1;
+        property<bool> nav: nav-icon>=0;
+        property<color> nav-text: primary ? (Palette.color-scheme == ColorScheme.dark ? #151c20 : #fbfcfd)
+            : (Palette.color-scheme == ColorScheme.dark ? #b4c0c7 : #46535c);
         callback activate();
         accessible-role: button;
         accessible-label: label;
@@ -30,14 +34,36 @@ slint::slint! {
         min-height: 31px;
         min-width: 106px;
         Rectangle {
-            border-width: parent.has-focus ? 2px : 1px;
+            border-width: parent.has-focus ? 2px : root.nav ? 0px : 1px;
             border-color: parent.has-focus ? #4488dd : parent.primary ? Palette.foreground : #7a8791;
-            border-radius: 7px;
-            background: parent.primary ? Palette.foreground : Palette.background;
+            border-radius: root.nav ? 6px : 7px;
+            background: root.nav ? (root.primary ? (Palette.color-scheme == ColorScheme.dark ? #eaf0f3 : #131a1f) : transparent)
+                : parent.primary ? Palette.foreground : Palette.background;
             opacity: !parent.enabled ? 0.4 : tap.pressed ? 0.65 : 1;
+            if root.nav-icon==0: Path {
+                x:8px;y:7px;width:17px;height:17px;viewbox-width:24;viewbox-height:24;
+                stroke:root.nav-text;stroke-width:1.4px;commands:"M4 5h11v9H4zM9 18h11V9";
+            }
+            if root.nav-icon==1: Path {
+                x:8px;y:7px;width:17px;height:17px;viewbox-width:24;viewbox-height:24;
+                stroke:root.nav-text;stroke-width:1.4px;commands:"M7 3h10v18H7zM11 18h2";
+            }
+            if root.nav-icon==2: Path {
+                x:8px;y:7px;width:17px;height:17px;viewbox-width:24;viewbox-height:24;
+                stroke:root.nav-text;stroke-width:1.4px;commands:"M3 9.5a13 13 0 0 1 18 0M6.3 13a8.2 8.2 0 0 1 11.4 0M9.6 16.4a3.6 3.6 0 0 1 4.8 0M12 19.6v.1";
+            }
+            if root.nav-icon==3: Path {
+                x:8px;y:7px;width:17px;height:17px;viewbox-width:24;viewbox-height:24;
+                stroke:root.nav-text;stroke-width:1.4px;commands:"M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z";
+            }
+            if root.nav-icon==4: Path {
+                x:8px;y:7px;width:17px;height:17px;viewbox-width:24;viewbox-height:24;
+                stroke:root.nav-text;stroke-width:1.4px;commands:"M7 4.5v15l12-7.5z";
+            }
             Text {
-                width:parent.width - 12px;overflow:elide;text: root.label; color: root.danger ? #cf4338 : root.primary ? Palette.background : Palette.foreground;
-                horizontal-alignment:center; vertical-alignment:center; font-size:13px; font-weight:600;
+                x:root.nav ? 34px : 6px;width:parent.width - self.x - 6px;overflow:elide;text: root.label;
+                color: root.nav ? root.nav-text : root.danger ? #cf4338 : root.primary ? Palette.background : Palette.foreground;
+                horizontal-alignment:root.nav ? left : center; vertical-alignment:center; font-size:13px; font-weight:600;
             }
             tap := TouchArea { enabled: root.enabled; clicked => {root.focus();root.activate();} }
         }
@@ -78,6 +104,7 @@ slint::slint! {
         in property<bool> opened;
         in property<bool> blocked;
         in property<bool> online;
+        in property<string> connected-name;
         in property<string> code;
         in property<string> peer;
         in property<string> token;
@@ -207,22 +234,23 @@ slint::slint! {
                 activate=>{root.open-presets();}
             }
             Text {x:parent.width - 290px;width:270px;horizontal-alignment:right;
-                text:root.online?"휴대폰 연결됨":root.devices.length==0?"등록된 휴대폰 없음":"휴대폰 연결 안 됨";
-                color:root.online?root.muted:root.dark?#ff948a:#ae231b;font-size:13px;}
+                overflow:elide;text:root.online?root.connected-name+" 연결됨":root.devices.length==0?"등록된 휴대폰 없음":"휴대폰 연결 안 됨";
+                color:root.online?(root.dark?#62d491:#13693f):root.dark?#ff948a:#ae231b;font-size:13px;}
         }
         Rectangle {
             x:0px; y:48px; width:158px; height:parent.height - 77px; background:root.ground;
             Text {x:16px;y:10px;text:"만들기";font-size:12px;color:root.muted;}
-            Text {x:16px;y:142px;text:"휴대폰";font-size:12px;color:root.muted;}
+            Text {x:16px;y:102px;text:"작업 공간";font-size:12px;color:root.muted;}
+            Text {x:16px;y:163px;text:"휴대폰";font-size:12px;color:root.muted;}
             for label[i] in ["화면 조각","기기와 권한","연결과 화질"]: Action {
-                x:8px;y:32px + i * 33px + (i>0 ? 99px : 0px);width:142px;height:31px;
-                label:label; primary: root.page==i;
+                x:8px;y:32px + i * 33px + (i>0 ? 120px : 0px);width:142px;height:31px;
+                label:label;nav-icon:i;primary:root.page==i || (root.page==4 && root.origin-page==i);
                 enabled: !root.modal;
                 activate=>{ if root.choosing{root.command("dismiss","",0);}root.page=i;root.choosing=false;root.index=-1;root.recording=false;root.close-picker(); }
             }
-            Action {x:8px;y:98px;width:142px;height:31px;label:"작업 기록";enabled:!root.modal;primary:root.page==5 || root.page==6;
+            Action {x:8px;y:124px;width:142px;height:31px;nav-icon:4;label:"작업 기록";enabled:!root.modal;primary:root.page==5 || root.page==6;
                 activate=>{root.page=5;root.recording=false;root.choosing=false;root.close-picker();}}
-            Action {x:8px;y:65px;width:142px;height:31px;label:"배치 편집";enabled:!root.modal;primary:root.page==3;
+            Action {x:8px;y:65px;width:142px;height:31px;nav-icon:3;label:"배치 편집";enabled:!root.modal;primary:root.page==3 || (root.page==4 && root.origin-page==3);
                 activate=>{root.page=3;root.choosing=false;root.close-picker();}}
             Text {x:20px;y:parent.height - 34px;color:root.muted;font-size:12px;text:"Built with Slint";}
         }
@@ -1120,6 +1148,12 @@ fn refresh(ui: &Settings, v: &Value) {
         .collect();
     let online = ui.get_online();
 
+    ui.set_connected_name(
+        rows.iter()
+            .find(|d| d.online && !d.name.is_empty())
+            .map(|d| d.name.clone())
+            .unwrap_or_else(|| "휴대폰".into()),
+    );
     ui.set_devices(ModelRc::new(slint::VecModel::from(rows)));
     let error = text(&v["error"]);
     ui.set_status(if !error.is_empty() {
