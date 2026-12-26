@@ -59,7 +59,9 @@ internal fun Hybrid(link:Link,s:Screen,foreground:Boolean,address:String,
                 Box(Modifier.fillMaxWidth().height(available*(percent/100f)).clipToBounds().background(Color.Black),
                     contentAlignment=Alignment.Center){
                     if(foreground && s.video=="ready"){
-                        key(link,s.epoch,aspect){ VideoPanel(link,s.epoch,s.overlay,s.pieces,aspect) }
+                        key(link,s.epoch,s.videoCycle,aspect){
+                            VideoPanel(link,s.epoch,s.overlay,s.pieces,aspect,s.reconnect)
+                        }
                     } else BasicText(if(foreground)videoMessage(s.video) else "화면을 가렸어요.",
                         Modifier.padding(12.dp),style=TextStyle(color=Color.White,fontSize=14.sp,textAlign=TextAlign.Center))
                 }

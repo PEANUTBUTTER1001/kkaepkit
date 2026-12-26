@@ -97,7 +97,7 @@ internal class Channel(socket: SSLSocket) {
 
 data class Screen(val stage: String, val code: String = "", val mask: Int = 0, val message: String = "", val video: String = "", val epoch:Long = 0, val overlay:Boolean=false, val pieces:Map<String,String> = emptyMap(),
     val buttons:List<Shortcut> = emptyList(), val revision:Long=0, val feedback:String="",
-    val reconnect:Boolean=true,val retryable:Boolean=false,
+    val reconnect:Boolean=true,val retryable:Boolean=false,val videoCycle:Long=0,
     val pad:Boolean=false,val task:BuildTask?=null,val ratio:Int=42, val splitError:Boolean=false)
 
 internal fun validPcAddress(address:String):Boolean {
@@ -234,6 +234,7 @@ class Link(private val context: Context, private val show: (Screen)->Unit) {
                         response=channel.read()
                     } else check(known)
                     val session=response.getString("session")
+                    var videoCycle=0L
                     var seq=0L
                     var lastTap=0L
                     var feedback=""
@@ -249,6 +250,9 @@ class Link(private val context: Context, private val show: (Screen)->Unit) {
                         val video=response.optJSONObject("video")
                         val state=if(response.optBoolean("locked")) "locked" else if(mask and 1==0) "denied" else video?.optString("status") ?: "empty"
                         val epoch=video?.optLong("epoch") ?: 0L
+                        // A pause and resume may arrive before Compose draws the paused state.
+                        if(state=="ready" && endpoint?.epoch!=epoch)videoCycle++
+                        if(state!="ready" || endpoint?.epoch!=epoch)report=null
                         endpoint=if(state=="ready") Endpoint(network,ip,address,session,epoch,pc.hex()) else null
                         val states=mutableMapOf<String,String>()
                         video?.optJSONArray("pieces")?.let { pieces ->
@@ -288,7 +292,7 @@ class Link(private val context: Context, private val show: (Screen)->Unit) {
                             clearPad()
                             taps.removeIf { it is Tap || it is BuildRequest }
                         } else if(revision==0L)clearPad()
-                        show(Screen("online",reconnect=response.optBoolean("reconnect",false),pad=pad,task=task,mask=mask,video=state,epoch=epoch,
+                        show(Screen("online",videoCycle=videoCycle,reconnect=response.optBoolean("reconnect",false),pad=pad,task=task,mask=mask,video=state,epoch=epoch,
                             buttons=buttons,revision=revision,ratio=ratio,splitError=splitError,feedback=if(System.nanoTime()<until)feedback else "",
                             overlay=video?.optBoolean("overlay")==true,pieces=states))
                         val request=taps.poll(150L,java.util.concurrent.TimeUnit.MILLISECONDS)
