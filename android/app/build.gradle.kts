@@ -13,6 +13,11 @@ android {
         versionName = "0.1"
     }
     buildFeatures { compose = true }
+    buildTypes.getByName("release") {
+        isMinifyEnabled = true
+        isShrinkResources = true
+        proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
+    }
 }
 dependencies {
     implementation("androidx.activity:activity-compose:1.13.0")
