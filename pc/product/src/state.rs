@@ -41,6 +41,8 @@ impl Device {
 #[derive(Clone, Default, Serialize, Deserialize)]
 struct Registry {
     schema: u8,
+    #[serde(default)]
+    manual_only: bool,
     devices: BTreeMap<String, Device>,
 }
 pub struct Pending {
@@ -52,6 +54,7 @@ pub struct Pending {
     pub approved: Option<u8>,
 }
 pub struct State {
+    registry_path: std::path::PathBuf,
     pub(crate) task: task::Task,
     pub video: video::Video,
     pub deck: deck::Deck,
@@ -69,7 +72,7 @@ impl State {
     pub fn load(address: String) -> Result<Self> {
         let path = root().join("devices.json");
         let registry = if path.try_exists()? {
-            let envelope: Value = serde_json::from_slice(&std::fs::read(path)?)?;
+            let envelope: Value = serde_json::from_slice(&std::fs::read(&path)?)?;
             if envelope["schema"] != 1 {
                 return Err("unsupported registry".into());
             }
@@ -88,6 +91,7 @@ impl State {
         let profile = profile::Profile::load(&root().join("layouts.dat"));
         let (video, deck) = profile.start();
         Ok(Self {
+            registry_path: path,
             registry,
             task: task::Task::load(root().join("tasks.dat")),
             profile,
@@ -109,13 +113,30 @@ impl State {
         } else {
             db.devices.remove(id);
         }
+        self.store_registry(db)
+    }
+    fn store_registry(&mut self, db: Registry) -> Result<()> {
         let sealed = platform::protect(&serde_json::to_vec(&db)?, true)?;
         platform::save(
-            &root().join("devices.json"),
+            &self.registry_path,
             &serde_json::to_vec(&json!({"schema":1,"protected":sealed}))?,
         )?;
         self.registry = db;
         Ok(())
+    }
+    #[cfg(test)]
+    pub(crate) fn test_device(&mut self, path: std::path::PathBuf, id: &str) -> Result<()> {
+        self.registry_path = path;
+        self.update(
+            id,
+            Some(Device {
+                name: "probe".into(),
+                mask: 3,
+            }),
+        )
+    }
+    pub fn reconnect(&self) -> bool {
+        !self.registry.manual_only
     }
     pub fn device(&self, id: &str) -> Option<&Device> {
         self.registry.devices.get(id)
@@ -176,6 +197,13 @@ impl State {
             v,
         );
         match v["op"].as_str() {
+            Some("reconnect") if matches!(key, "on" | "off") => {
+                let mut db = self.registry.clone();
+                db.manual_only = key == "off";
+                if self.store_registry(db).is_err() {
+                    self.error = "자동 연결 설정을 저장하지 못했어요.".into();
+                }
+            }
             Some("open") if !self.cooldown() && self.pending.is_none() => {
                 self.until = Some(Instant::now() + Duration::from_secs(600));
                 self.error.clear();
@@ -227,15 +255,16 @@ impl State {
             .pending
             .as_ref()
             .map(|p| json!({"id":p.id,"code":p.code,"name":p.name,"confirmed":p.confirmed}));
-        json!({"task":self.task.snapshot(true),"profile":self.profile.local(),"deck":self.deck.snapshot(true),"video":self.video.local(),"v":1,"address":self.address,"open":self.open(),"blocked":self.cooldown(),"devices":devices,"pending":pending,"error":self.error})
+        json!({"reconnect":self.reconnect(),"task":self.task.snapshot(true),"profile":self.profile.local(),"deck":self.deck.snapshot(true),"video":self.video.local(),"v":1,"address":self.address,"open":self.open(),"blocked":self.cooldown(),"devices":devices,"pending":pending,"error":self.error})
     }
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
-    fn empty() -> State {
+    pub(crate) fn empty() -> State {
         State {
+            registry_path: std::path::PathBuf::new(),
             registry: Registry::default(),
             deck: Default::default(),
             task: Default::default(),
@@ -301,6 +330,45 @@ mod tests {
             }
             assert_eq!(d.check_operation("unknown"), "denied");
         }
+    }
+    #[test]
+    fn recovery_permissions_and_revocation() {
+        let mut s = empty();
+        s.registry = serde_json::from_str(r#"{"schema":1,"devices":{}}"#).unwrap();
+        assert!(s.reconnect());
+        let path = std::env::temp_dir().join(format!("kkaep-{}.json", hex(&random().unwrap())));
+        s.registry_path = path.clone();
+        s.command(&json!({"v":1,"op":"reconnect","id":"off"}));
+        assert!(!s.reconnect());
+        s.update(
+            "probe",
+            Some(Device {
+                name: "probe".into(),
+                mask: 3,
+            }),
+        )
+        .unwrap();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let socket = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (mut other, _) = listener.accept().unwrap();
+        other
+            .set_read_timeout(Some(Duration::from_secs(1)))
+            .unwrap();
+        s.online = Some(("probe".into(), socket));
+        for mask in [1, 2, 0, 3] {
+            s.command(&json!({"v":1,"op":"set","id":"probe","mask":mask}));
+            assert_eq!(s.device("probe").unwrap().mask, mask);
+            assert!(s.online.is_some());
+        }
+        s.command(&json!({"v":1,"op":"revoke","id":"probe"}));
+        assert!(s.online.is_none() && s.device("probe").is_none());
+        assert_eq!(std::io::Read::read(&mut other, &mut [0]).unwrap(), 0);
+        let envelope: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        let data: Vec<u8> = serde_json::from_value(envelope["protected"].clone()).unwrap();
+        let saved: Registry =
+            serde_json::from_slice(&platform::protect(&data, false).unwrap()).unwrap();
+        assert!(saved.manual_only && saved.devices.is_empty());
+        std::fs::remove_file(path).unwrap();
     }
     #[test]
     fn throttle() {
