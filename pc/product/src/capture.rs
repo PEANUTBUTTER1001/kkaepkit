@@ -57,7 +57,8 @@ impl Source {
             let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(
                 &dx,
                 DirectXPixelFormat::B8G8R8A8UIntNormalized,
-                2,
+                // One held static frame plus two newer frames for the next tick.
+                3,
                 item.Size()?,
             )?;
             let session = pool.CreateCaptureSession(&item)?;
@@ -95,6 +96,7 @@ pub struct Capture {
     enumeration: ID3D11VideoProcessorEnumerator,
     processor: ID3D11VideoProcessor,
     sources: BTreeMap<usize, Source>,
+    crops: BTreeMap<(i32, i32), ID3D11Texture2D>,
     canvas: ID3D11Texture2D,
     scratch: ID3D11Texture2D,
     clear: ID3D11RenderTargetView,
@@ -181,6 +183,7 @@ impl Capture {
                 scratch,
                 clear: clear.unwrap(),
                 sources: BTreeMap::new(),
+                crops: BTreeMap::new(),
             })
         }
     }
@@ -205,7 +208,13 @@ impl Capture {
         }
         time
     }
-    pub fn draw(&self, handle: usize, src: Area, dst: Area) -> Result<()> {
+    // Reused frames retain their original timestamp, including across encoder ticks.
+    pub fn frame_time(&self, handle: usize) -> Option<u64> {
+        let frame = self.sources.get(&handle)?.frame.as_ref()?;
+        Some((frame.SystemRelativeTime().ok()?.duration / 10).max(0) as u64)
+    }
+
+    pub fn draw(&mut self, handle: usize, src: Area, dst: Area) -> Result<()> {
         let f = self
             .sources
             .get(&handle)
@@ -228,12 +237,21 @@ impl Capture {
                 return Err(Error::new(E_ABORT, "window resized"));
             }
             // Isolate the crop before filtering, so sampling cannot cross a selected edge.
-            let crop = texture(
-                &self.device,
-                src.w as _,
-                src.h as _,
-                DXGI_FORMAT_B8G8R8A8_UNORM,
-            )?;
+            // Reuse only an exact-size, fully overwritten crop on the ordered
+            // immediate context. NV12 surfaces still belong to the encoder.
+            let key = (src.w, src.h);
+            if self.crops.len() >= 4 && !self.crops.contains_key(&key) {
+                self.crops.clear();
+            }
+            if let std::collections::btree_map::Entry::Vacant(entry) = self.crops.entry(key) {
+                entry.insert(texture(
+                    &self.device,
+                    src.w as _,
+                    src.h as _,
+                    DXGI_FORMAT_B8G8R8A8_UNORM,
+                )?);
+            }
+            let crop = &self.crops[&key];
             let bounds = D3D11_BOX {
                 left: src.x as _,
                 top: src.y as _,
@@ -243,8 +261,8 @@ impl Capture {
                 back: 1,
             };
             self.context
-                .CopySubresourceRegion(&crop, 0, 0, 0, 0, &input, 0, Some(&bounds));
-            self.blit(&crop, &self.scratch, src.w, src.h, dst.w, dst.h)?;
+                .CopySubresourceRegion(crop, 0, 0, 0, 0, &input, 0, Some(&bounds));
+            self.blit(crop, &self.scratch, src.w, src.h, dst.w, dst.h)?;
             let output = D3D11_BOX {
                 left: 0,
                 top: 0,

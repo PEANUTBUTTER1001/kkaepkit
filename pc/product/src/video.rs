@@ -653,6 +653,11 @@ fn encode(
     slots: &[Area],
     shared: &Shared,
 ) -> Result<()> {
+    // Local lab opt-in only. No window names, identifiers, pixels or wire changes.
+    let mut trace = (std::env::var_os("KKAEP_FRAME_TRACE").as_deref() == Some("1".as_ref()))
+        .then(|| std::fs::File::create_new(root().join(format!("frames-{}.csv", now()))).ok())
+        .flatten()
+        .map(std::io::BufWriter::new);
     let mut index = 0u32;
     let mut due = Instant::now();
     let mut times = std::collections::BTreeMap::new();
@@ -688,6 +693,7 @@ fn encode(
             let source = cap.refresh(&handles);
             let start = now();
             cap.clear();
+            let mut stamps = [0u64; 4];
             let mut failures = Vec::new();
             for (piece, dst) in pieces.iter().zip(slots) {
                 if closed.contains(&piece.id) {
@@ -697,10 +703,15 @@ fn encode(
                 if t.status() != "ready" {
                     continue;
                 }
-                if let Some(src) = piece.area()
-                    && cap.draw(t.handle, src, *dst).is_err()
-                {
-                    failures.push(piece.id)
+                if let Some(src) = piece.area() {
+                    if cap.draw(t.handle, src, *dst).is_err() {
+                        failures.push(piece.id)
+                    } else if trace.is_some()
+                        && let Some(slot) =
+                            stamps.get_mut((piece.id as usize).wrapping_sub('A' as usize))
+                    {
+                        *slot = cap.frame_time(t.handle).unwrap_or(0);
+                    }
                 }
             }
             {
@@ -715,6 +726,13 @@ fn encode(
             let texture = cap.convert()?;
             let converted = now();
             enc.input(&texture, index)?;
+            if let Some(file) = trace.as_mut() {
+                let [a, b, c, d] = stamps;
+                let result = writeln!(file, "{converted},{index},{source},{start},{a},{b},{c},{d}");
+                if result.is_err() || (index % 30 == 0 && file.flush().is_err()) {
+                    trace = None;
+                }
+            }
             times.insert(index as usize, [source, start, converted]);
             index += 1;
             if times.len() > 60 {

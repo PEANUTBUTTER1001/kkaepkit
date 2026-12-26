@@ -23,6 +23,8 @@ import androidx.compose.ui.viewinterop.AndroidView
 import java.io.DataInputStream
 import java.net.Socket
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.concurrent.thread
 
 private const val MAX_VIDEO=4*1024*1024
@@ -175,6 +177,7 @@ private class Player(val link:Link,val epoch:Long,val aspect:Float,val display:(
             val codec=MediaCodec.createDecoderByType("video/avc")
             val pending=ConcurrentHashMap<Long,LongArray>()
             val samples=ArrayList<LongArray>()
+            val trace=android.util.Log.isLoggable("KkaepFrames",android.util.Log.VERBOSE)
             var mark=micros()
             var shown=false
             try{
@@ -187,6 +190,8 @@ private class Player(val link:Link,val epoch:Long,val aspect:Float,val display:(
                     val rendered=time/1000
                     if(!shown){shown=true;display(Display(ratio,"",tiles=tiles))}
                     val correction=link.clockOffset ?: offset
+                    // Match the PC trace by the conversion timestamp, not a reusable sequence number.
+                    if(trace)android.util.Log.v("KkaepFrames","${f[2]},${f[3]},${f[4]},${f[5]},$rendered,$correction")
                     samples.add(longArrayOf(f[1]-f[0],f[2]-f[1],f[3]-f[2],f[4]-f[3]-correction,
                         f[5]-f[4],rendered-f[5],rendered-f[0]-correction,f[6]))
                     val span=rendered-mark
@@ -206,47 +211,74 @@ private class Player(val link:Link,val epoch:Long,val aspect:Float,val display:(
                     }
                 },handler)
                 codec.start()
-                val info=MediaCodec.BufferInfo()
                 val bytes=ByteArray(MAX_VIDEO)
                 var seq=0L
-                var lastOutput=micros()
-                fun drain(timeout:Long){
-                    var wait=timeout
-                    while(active()){
-                        val index=codec.dequeueOutputBuffer(info,wait)
-                        if(index<0)break
-                        if(info.size>0)lastOutput=micros()
-                        pending[info.presentationTimeUs]?.set(5,lastOutput)
-                        codec.releaseOutputBuffer(index,info.size>0 && active())
-                        wait=0
+                val draining=AtomicBoolean(true)
+                val lastOutput=AtomicLong(micros())
+                // A blocked TLS read must not delay a decoded frame until the next packet.
+                val output=thread(name="KkaepKit decoded video"){
+                    val info=MediaCodec.BufferInfo()
+                    try{
+                        while(draining.get() && active()){
+                            var latest=-1
+                            var pts=0L
+                            var wait=20_000L
+                            while(draining.get() && active()){
+                                val index=codec.dequeueOutputBuffer(info,wait)
+                                if(index<0)break
+                                wait=0L
+                                if(info.size==0){
+                                    codec.releaseOutputBuffer(index,false)
+                                    continue
+                                }
+                                // Discard only superseded decoded output, never H.264 input.
+                                if(latest>=0){
+                                    pending.remove(pts)
+                                    codec.releaseOutputBuffer(latest,false)
+                                }
+                                latest=index
+                                pts=info.presentationTimeUs
+                                val decoded=micros()
+                                lastOutput.set(decoded)
+                                pending.computeIfPresent(pts){ _,f -> f.apply { this[5]=decoded } }
+                            }
+                            if(latest>=0)codec.releaseOutputBuffer(latest,draining.get() && active())
+                        }
+                    }catch(e:Exception){
+                        // Unblock this attempt before retrying on a new socket.
+                        if(draining.getAndSet(false))runCatching { raw?.close() }
                     }
                 }
-                while(active()){
-                    val length=input.readInt()
-                    require(length in 49..MAX_VIDEO && input.readUnsignedByte()==2)
-                    val flag=input.readUnsignedByte()
-                    require(flag in 0..1 && input.readLong()==epoch && input.readLong()==seq)
-                    val f=LongArray(7)
-                    repeat(4){f[it]=input.readLong()}
-                    input.readFully(bytes,0,length-48)
-                    f[4]=micros()
-                    f[6]=length+6L
-                    val pts=seq*1_000_000/30
-                    pending[pts]=f
-                    if(seq>90)pending.remove((seq-91)*1_000_000/30)
-                    val start=micros()
-                    var index=codec.dequeueInputBuffer(1000)
-                    while(index<0 && active()){
-                        drain(1000)
-                        check(micros()-start<2_000_000)
-                        index=codec.dequeueInputBuffer(1000)
+                try{
+                    while(active()){
+                        val length=input.readInt()
+                        require(length in 49..MAX_VIDEO && input.readUnsignedByte()==2)
+                        val flag=input.readUnsignedByte()
+                        require(flag in 0..1 && input.readLong()==epoch && input.readLong()==seq)
+                        val f=LongArray(7)
+                        repeat(4){f[it]=input.readLong()}
+                        input.readFully(bytes,0,length-48)
+                        f[4]=micros()
+                        f[6]=length+6L
+                        val pts=seq*1_000_000/30
+                        pending[pts]=f
+                        if(seq>90)pending.remove((seq-91)*1_000_000/30)
+                        val start=micros()
+                        var index=codec.dequeueInputBuffer(1000)
+                        while(index<0 && active()){
+                            check(draining.get())
+                            check(micros()-start<2_000_000)
+                            index=codec.dequeueInputBuffer(1000)
+                        }
+                        if(!active())return
+                        codec.getInputBuffer(index)!!.apply {clear();put(bytes,0,length-48)}
+                        codec.queueInputBuffer(index,0,length-48,pts,flag)
+                        seq++
+                        check(draining.get() && micros()-lastOutput.get()<3_000_000)
                     }
-                    if(!active())return
-                    codec.getInputBuffer(index)!!.apply {clear();put(bytes,0,length-48)}
-                    codec.queueInputBuffer(index,0,length-48,pts,flag)
-                    seq++
-                    drain(3000)
-                    check(micros()-lastOutput<3_000_000)
+                }finally{
+                    draining.set(false)
+                    output.join()
                 }
             }finally{codec.release()}
         }
