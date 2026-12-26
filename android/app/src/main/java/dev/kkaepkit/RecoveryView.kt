@@ -46,7 +46,7 @@ internal fun Offline(s:Screen,status:String,ink:Color,bg:Color,muted:Color,line:
             .padding(10.dp,12.dp),style=TextStyle(color=if(primary)bg else ink,fontSize=13.sp,
                 fontWeight=FontWeight.SemiBold))
     }
-    Column(Modifier.fillMaxSize().background(bg).systemBarsPadding()){
+    Column(Modifier.fillMaxSize().background(bg)){
         Column(Modifier.fillMaxWidth().background(inset).padding(14.dp,10.dp),
             verticalArrangement=Arrangement.spacedBy(8.dp)){
             BasicText("연결이 끊겼어요. $status",Modifier.semantics { liveRegion=LiveRegionMode.Polite },

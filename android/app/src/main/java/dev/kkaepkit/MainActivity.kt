@@ -161,6 +161,7 @@ class MainActivity: ComponentActivity() {
             val ink=if(dark) Color(0xffeaf0f3) else Color(0xff131a1f)
             val secondary=if(dark) Color(0xffb4c0c7) else Color(0xff46535c)
             val line=if(dark) Color(0xff73828c) else Color(0xff7a8791)
+            val divider=if(dark) Color(0xff2b363c) else Color(0xffd2dadf)
             val bad=if(dark) Color(0xffff948a) else Color(0xffae231b)
             val shape=RoundedCornerShape(7.dp)
             @Composable fun label(text:String,size:Float=14.5f,color:Color=ink,bold:Boolean=false) {
@@ -183,7 +184,9 @@ class MainActivity: ComponentActivity() {
             if(current.stage=="online" || current.stage=="offline"){
                 var mouse by remember { mutableStateOf(false) }
                 if(current.stage=="offline"){
-                    Offline(current,retryText,ink,bg,secondary,line,::retry,::cancel)
+                    SessionShell(current,address,mouse,ink,bg,secondary,bad,{mouse=it},::cancel){
+                        Offline(current,retryText,ink,bg,secondary,line,::retry,::cancel)
+                    }
                 } else if(current.video=="locked"){
                     Locked(ink,bg,secondary)
                 } else link?.let {
@@ -231,19 +234,21 @@ class MainActivity: ComponentActivity() {
                             if(!saved.isNullOrEmpty()) Column(verticalArrangement=Arrangement.spacedBy(8.dp)){
                                 label("저장한 PC",13f,secondary,true)
                                 for(host in saved.orEmpty()){
-                                    Row(Modifier.fillMaxWidth().border(1.dp,line,shape)
+                                    Spacer(Modifier.fillMaxWidth().height(1.dp).background(divider))
+                                    Row(Modifier.fillMaxWidth()
                                         .clickable(role=Role.Button,onClickLabel="연결"){ connect(host) }
-                                        .padding(12.dp),
+                                        .padding(vertical=4.dp),
                                         verticalAlignment=androidx.compose.ui.Alignment.CenterVertically,
                                         horizontalArrangement=Arrangement.spacedBy(8.dp)){
                                         Column(Modifier.weight(1f)){
                                             label(host,16f,ink,true)
                                             label("등록됨",13f,secondary)
                                         }
-                                        BasicText("연결",Modifier.background(ink,shape).padding(16.dp,10.dp),
+                                        BasicText("연결",Modifier.background(ink,shape).padding(12.dp,12.dp),
                                             style=TextStyle(color=bg,fontWeight=FontWeight.SemiBold,fontSize=14.sp))
                                     }
                                 }
+                                Spacer(Modifier.fillMaxWidth().height(1.dp).background(divider))
                             }
                         }
                         Column(verticalArrangement=Arrangement.spacedBy(5.dp)) {
