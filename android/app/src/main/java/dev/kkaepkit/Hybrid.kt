@@ -1,14 +1,12 @@
 package dev.kkaepkit
 
 import androidx.compose.foundation.*
-import androidx.compose.foundation.selection.*
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
-import androidx.compose.ui.zIndex
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -17,7 +15,6 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.*
 import kotlin.math.roundToInt
@@ -37,25 +34,10 @@ internal fun Hybrid(link:Link,s:Screen,foreground:Boolean,address:String,
                     ink:Color,bg:Color,muted:Color,line:Color,bad:Color,mouse:Boolean,
                     selectMouse:(Boolean)->Unit,disconnect:()->Unit){
     androidx.activity.compose.BackHandler(mouse){link.clearPad();selectMouse(false)}
-    Column(Modifier.fillMaxSize().background(bg).systemBarsPadding()){
-        Row(Modifier.zIndex(1f).fillMaxWidth().background(bg).padding(horizontal=12.dp),verticalAlignment=Alignment.CenterVertically){
-            BasicText(if(mouse)"터치패드" else "함께 보기",Modifier.weight(1f),
-                style=TextStyle(fontSize=18.sp,fontWeight=FontWeight.Bold,color=ink))
-            BasicText("연결 끊기",Modifier.clickable(role=Role.Button,onClick=disconnect)
-                .padding(vertical=14.dp,horizontal=6.dp),style=TextStyle(color=muted,fontSize=13.sp))
-        }
-        Row(Modifier.fillMaxWidth().background(bg).zIndex(1f).selectableGroup()){
-            listOf("화면","마우스").forEachIndexed { index,title ->
-                val active=mouse==(index==1)
-                Column(Modifier.weight(1f).selectable(active,role=Role.Tab){
-                    if(!active){link.clearTaps();selectMouse(index==1)}
-                },horizontalAlignment=Alignment.CenterHorizontally){
-                    BasicText(title,Modifier.padding(vertical=10.dp),style=TextStyle(
-                        fontSize=14.sp,color=if(active)ink else muted,fontWeight=FontWeight.SemiBold))
-                    Box(Modifier.fillMaxWidth().height(2.dp).background(if(active)ink else Color.Transparent))
-                }
-            }
-        }
+    SessionShell(s,address,mouse,ink,bg,muted,bad,{
+        link.clearTaps()
+        selectMouse(it)
+    },disconnect){
         if(mouse) Touchpad(link,s,foreground,ink,bg,muted,line,bad)
         else BoxWithConstraints(Modifier.fillMaxSize()){
             val available=(maxHeight-20.dp).coerceAtLeast(1.dp)
@@ -117,11 +99,6 @@ internal fun Hybrid(link:Link,s:Screen,foreground:Boolean,address:String,
                     } else if(foreground && s.revision!=0L){
                         key(link,s.revision){ButtonDeck(s,ink,bg,link::build){ i -> link.tap(s.revision,i) }}
                     } else if(foreground)BasicText("PC 잠금을 해제해 주세요.",style=TextStyle(color=muted,fontSize=14.sp))
-                    BasicText("연결됨 · $address",style=TextStyle(color=muted,fontSize=13.sp))
-                    for((i,name) in listOf("화면 보기","조작").withIndex()){
-                        BasicText(name+if(s.mask and (1 shl i)!=0)" · 허용" else " · 권한 없음",
-                            style=TextStyle(color=muted,fontSize=13.sp))
-                    }
                 }
             }
         }

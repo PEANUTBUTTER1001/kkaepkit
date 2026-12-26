@@ -64,16 +64,18 @@ private val dark=listOf(0xffb4c0c7,0xff74b7ff,0xff62d491,0xfff3c04f,0xffff948a,0
 @Composable
 internal fun ButtonDeck(screen:Screen,ink:Color,bg:Color,build:(BuildTask)->Boolean,send:(Int)->Boolean){
     val scale=LocalDensity.current.fontScale
-    val columns=if(scale>1.4f)2 else if(scale>1.2f)3 else 4
     val colors=if(isSystemInDarkTheme())dark else light
     var busy by remember { mutableStateOf(false) }
     Column(verticalArrangement=Arrangement.spacedBy(8.dp)){
-        BasicText("작업",style=TextStyle(color=ink,fontWeight=FontWeight.Bold,fontSize=18.sp))
         screen.task?.let { BuildCard(it,ink,colors,build) }
-        if(screen.buttons.isEmpty()) BasicText("아직 버튼이 없어요.",style=TextStyle(color=ink))
+        if(screen.buttons.isEmpty()) {
+            BasicText("아직 버튼이 없어요.",style=TextStyle(color=ink,fontWeight=FontWeight.Bold))
+            BasicText("자주 쓰는 동작을 PC에서 추가해 주세요.",style=TextStyle(color=ink,fontSize=13.sp))
+        }
         BoxWithConstraints(Modifier.fillMaxWidth()){
-            val width=(maxWidth-8.dp*(columns-1))/columns
-            val height=66.dp*scale
+            val columns=if(scale>1.4f)2 else if(scale>1.2f)3 else 4
+            val width=(maxWidth-7.dp*(columns-1))/columns
+            val height=72.dp*scale
             val occupied=mutableSetOf<Int>()
             var cursor=0
             screen.buttons.forEachIndexed { i,b ->
@@ -88,18 +90,18 @@ internal fun ButtonDeck(screen:Screen,ink:Color,bg:Color,build:(BuildTask)->Bool
                 val tint=Color(colors[when{!b.available->b.disabled;down->b.pressed;else->b.color}])
                 val shape=RoundedCornerShape(9.dp)
                 val path=remember(b.icon){ PathParser().parsePathString(icons[b.icon]).toPath() }
-                val offsetY=(height+8.dp)*y
+                val offsetY=(height+7.dp)*y
                 // Padding contributes to the scrollable extent of the parent.
-                Box(Modifier.padding(start=(width+8.dp)*x,top=offsetY)){
-                    Column(Modifier.size((width+8.dp)*span-8.dp,(height+8.dp)*b.h-8.dp)
+                Box(Modifier.padding(start=(width+7.dp)*x,top=offsetY)){
+                    Column(Modifier.size((width+7.dp)*span-7.dp,(height+7.dp)*b.h-7.dp)
                         .background(if(down)tint else if(b.available)lerp(bg,tint,.15f) else bg,shape)
                         .border(1.dp,lerp(bg,tint,.6f),shape)
                         .clickable(interactionSource=interaction,indication=null,enabled=b.available,role=Role.Button){
                             busy=!send(i)
-                        }.padding(horizontal=5.dp,vertical=7.dp),
+                        }.padding(horizontal=3.dp,vertical=5.dp),
                         horizontalAlignment=Alignment.CenterHorizontally,
                         verticalArrangement=Arrangement.spacedBy(3.dp,Alignment.CenterVertically)){
-                        Canvas(Modifier.size(25.dp)){
+                        Canvas(Modifier.size(19.5.dp)){
                             scale(size.width/24f,pivot=androidx.compose.ui.geometry.Offset.Zero){
                                 drawPath(path,if(down)bg else tint,style=Stroke(1.8f,cap=StrokeCap.Round,join=StrokeJoin.Round))
                             }
@@ -114,6 +116,7 @@ internal fun ButtonDeck(screen:Screen,ink:Color,bg:Color,build:(BuildTask)->Bool
         val feedback=when{
             busy->"입력이 밀렸어요. 다시 눌러 주세요."
             screen.feedback.isNotEmpty()->screen.feedback
+            screen.stage=="offline"->""
             screen.buttons.any{ !it.available }->"비활성 버튼은 PC에서 받는 창을 선택해 주세요."
             else->""
         }
@@ -146,7 +149,7 @@ private fun BuildCard(t:BuildTask,ink:Color,colors:List<Long>,request:(BuildTask
     var busy by remember(t.version){mutableStateOf(false)}
     val shape=RoundedCornerShape(9.dp)
     Box(Modifier.fillMaxWidth().background(inset,shape)){
-        Row(Modifier.fillMaxWidth().heightIn(min=66.dp).padding(12.dp,8.dp,8.dp,11.dp),verticalAlignment=Alignment.CenterVertically,
+        Row(Modifier.fillMaxWidth().heightIn(min=72.dp).padding(12.dp,8.dp,8.dp,11.dp),verticalAlignment=Alignment.CenterVertically,
             horizontalArrangement=Arrangement.spacedBy(11.dp)){
             if(running){
                 val trans=androidx.compose.animation.core.rememberInfiniteTransition()

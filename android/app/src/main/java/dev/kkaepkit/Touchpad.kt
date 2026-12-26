@@ -192,9 +192,11 @@ internal fun Touchpad(link:Link,s:Screen,foreground:Boolean,ink:Color,bg:Color,m
             Box(Modifier.weight(1f).fillMaxHeight().heightIn(min=110.dp).zone(false).padding(8.dp),contentAlignment=Alignment.Center){
                 label(reason.ifEmpty{"밀어서 커서 이동\n톡 눌러 클릭"})
             }
-            Column(Modifier.width(44.dp).fillMaxHeight().zone(true).padding(vertical=7.dp),
+            Column(Modifier.width(44.dp).fillMaxHeight().zone(true).padding(vertical=4.dp),
                 verticalArrangement=Arrangement.SpaceBetween,horizontalAlignment=Alignment.CenterHorizontally){
-                label("↑",size=18);label("스\n크\n롤");label("↓",size=18)
+                Glyph("M6 15l6-6 6 6",muted)
+                label("스\n크\n롤")
+                Glyph("M6 9l6 6 6-6",muted)
             }
         }
         Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(7.dp)){
